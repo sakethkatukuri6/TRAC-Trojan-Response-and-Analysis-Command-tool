@@ -6,6 +6,7 @@ const { once } = require('node:events');
 const path = require('node:path');
 const { test, before, after } = require('node:test');
 const { chromium } = require('playwright-core');
+const { createHash } = require('node:crypto');
 
 const root = path.resolve(__dirname, '../../..');
 let browser;
@@ -146,4 +147,25 @@ test('a delayed read response cannot restore data after logout', { timeout: 2000
   release();
   await page.waitForLoadState('networkidle');
   assert.equal(await page.getByRole('link', { name: '[EXPORT PDF REPORT]', exact: true }).count(), 0);
+});
+
+test('browser upload over 1 MiB reaches the real pipeline with spooling forbidden', { timeout: 20000 }, async (t) => {
+  const { page } = await newPage(t, true);
+  await page.goto(url);
+  await loadedAnalysis(page);
+  await page.getByRole('button', { name: '+ Upload Sample', exact: true }).click();
+  const payload = Buffer.from('TRAC-BROWSER-UPLOAD-MEMORY-ONLY!\n'.repeat(40000));
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'large-benign.bin', mimeType: 'application/octet-stream', buffer: payload,
+  });
+  const uploaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/samples/upload');
+  await page.getByRole('button', { name: 'Ingest & Analyze', exact: true }).click();
+  const response = await uploaded;
+  assert.equal(response.status(), 200);
+  const { document } = await response.json();
+  assert.equal(document.sample.size_bytes, payload.length);
+  assert.equal(document.sample.sha256, createHash('sha256').update(payload).digest('hex'));
+  assert.equal(document.sample.stored_encrypted, true);
+  assert.equal(document.dynamic.status, 'skipped');
+  await page.getByRole('link', { name: '[EXPORT PDF REPORT]', exact: true }).waitFor();
 });

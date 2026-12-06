@@ -8,6 +8,14 @@ from pathlib import Path
 import contract.tools.check_module as cm
 
 
+@pytest.fixture(autouse=True)
+def isolated_cli_vault(tmp_path, monkeypatch):
+    # CLI subprocesses must not inherit the operator's vault or a previous test
+    # run's deduplication registry (nor reuse its encryption key).
+    monkeypatch.setenv("VAULT_STORAGE_PATH", str(tmp_path / "cli-vault"))
+    monkeypatch.delenv("VAULT_ENCRYPTION_KEY", raising=False)
+
+
 def test_cli_execution_with_file(tmp_path):
     test_sample = tmp_path / "test_sample.exe"
     test_sample.write_bytes(b"MZ\x90\x00CLITestPayload12345")

@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from typing import Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 from m1_ingestion.vault import MAX_FILE_SIZE
+from m1_ingestion.uploads import SampleUpload, receive_sample_upload, sample_upload_openapi
 from m7_core.database import get_db
 from m7_core.api.auth import get_authenticated_identity
 from m7_core.services.analysis_service import AnalysisService
@@ -15,31 +16,31 @@ HTTP_413 = getattr(status, "HTTP_413_CONTENT_TOO_LARGE", getattr(status, "HTTP_4
 router = APIRouter(prefix="/api/v1", tags=["analyses"])
 
 
-@router.post("/samples", summary="Upload a sample")
+@router.post("/samples", summary="Upload a sample", openapi_extra=sample_upload_openapi())
 async def upload_sample(
     response: Response,
-    file: UploadFile = File(...),
-    archive_password: Optional[str] = Form(None),
     auth_identity: dict = Depends(get_authenticated_identity),
+    upload: SampleUpload = Depends(receive_sample_upload),
     intake_client: M1IntakeClient = Depends(get_m1_intake_client),
 ):
     """Upload a sample (M1 handles intake; M7 exposes it).
 
     Enforces M1 intake ownership and streams the proxy upload directly to M1
-    while enforcing the contract's size cap before/during streaming without
-    buffering the entire payload in memory.
+    while enforcing the contract's size cap. Incoming multipart bytes stay in a
+    bounded RAM buffer; the HTTP client streams that buffer to M1 without a
+    plaintext spool or a second request-body buffer.
     """
-    if file.size and file.size > MAX_FILE_SIZE:
+    if upload.size > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=HTTP_413,
             detail=f"File exceeds the {MAX_FILE_SIZE} byte upload cap"
         )
 
     result = await intake_client.forward_sample_upload(
-        file_obj=file.file,
-        filename=file.filename or "sample.bin",
-        content_type=file.content_type or "application/octet-stream",
-        archive_password=archive_password,
+        file_obj=upload.data,
+        filename=upload.filename,
+        content_type=upload.content_type,
+        archive_password=upload.archive_password,
     )
 
     is_duplicate = result.get("duplicate", False)

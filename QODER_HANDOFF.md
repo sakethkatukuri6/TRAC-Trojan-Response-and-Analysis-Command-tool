@@ -1,4 +1,4 @@
-# TRAC continuation handoff (2026-12-06)
+# TRAC continuation handoff
 
 ## Current state
 
@@ -9,6 +9,8 @@
 - Push only `m6-m7-contract-integration`. A later reviewed PR will merge it into
   `main`; do not push or merge `main` as part of routine development.
 - The old ACE fork and early-MVP state in previous handoffs are superseded.
+- This upload-streaming slice starts at `012fdf4`; use `git log -5 --oneline`
+  for its final commit after push. The target branch and canonical remote are unchanged.
 
 ## Qoder's last completed work
 
@@ -25,6 +27,28 @@ sessions return 401; other roles return 403. Private and session responses use
 `Cache-Control: no-store`. The login shell, `/api/health`, and `/metrics` remain
 public. Dashboard login loads existing results; logout/expiry clears sensitive
 state and pending uploads, and late responses cannot restore the old results.
+
+## Upload streaming and sample custody
+
+M1, M7, and M8 now use `m1_ingestion/uploads.py`, a shared streaming multipart
+reader with no File/Form body parameters that could trigger framework spooling.
+The public multipart fields remain documented from the committed contract.
+The reader caps file bytes at the contract limit, rejects excessive metadata,
+duplicates, malformed/truncated bodies and disconnects, and closes its RAM
+buffer on every completion/failure/cancellation path. M7/M8 authenticate before
+reading any sample bytes. M7 still proxies to M1; M8 still uses the real pipeline
+and M7 persistence. The static engine still needs the complete bounded sample
+in RAM; this change does not make analysis constant-memory.
+
+The Nginx template now disables request buffering with upstream HTTP/1.1.
+Deployments must actually reload that template or configure equivalent streaming
+on their own proxy. `check_proxy_upload.py` exercises it against live Nginx/TLS:
+the old setting reproduces plaintext body spooling, the fixed setting does not
+spool sized or chunked uploads. Inputs are generated harmless bytes only.
+
+Host clamscan auto-execution is removed: `clamscan -` itself writes stdin to a
+plaintext temporary file. M1 keeps the in-memory EICAR test-signature check and
+reports `clamav_result=not_run` otherwise. Real M2 PE/YARA analysis is unchanged.
 
 ## Analysis path
 
@@ -72,9 +96,14 @@ encrypted vault, and reports directory, using a generated benign PE that is
 never executed. It does not use the operator's data or credentials. See README
 for Python/browser executable overrides.
 
-Verification for this slice: full `pytest -q` reports **486 passed, 52 subtests
-passed** (including contract tests); the standalone contract runner reports
-**21 passed**; gates report **ok M1-M8**; the browser runner reports **5 passed**.
+Verification for the upload-streaming slice: full `pytest -q` reports **548 passed,
+52 subtests passed** (including contract tests); the standalone contract runner
+reports **21 passed**; gates report **ok M1-M8**; the browser runner reports
+**6 passed**. The focused upload/scanner suite has **62 passing tests**.
+Live Nginx 1.30.8/TLS verification also passes: the old buffering setting creates
+a body tempfile, while the updated template streams sized and chunked uploads
+without spooling. The CLI tests now isolate their vault/key configuration so an
+operator vault or a prior run's duplicate sample cannot affect their expected IDs.
 `git diff --check` is clean. The pre-existing pytest-asyncio fixture-loop-scope
 deprecation remains. Local Python is 3.10; CI uses 3.11. If this machine's
 `NO_PROXY` includes `[::1]`, use `$env:NO_PROXY='localhost,127.0.0.1'` for local
@@ -88,17 +117,17 @@ checks; that malformed proxy entry breaks the installed httpx version.
   beacon frequency/jitter, or threat-intel hits.
 - A ZIP password such as `infected` is input to archive extraction only; do not
   write its payload to an unprotected temporary file.
-- `m1_ingestion/scanner.py` now streams bytes to ClamAV stdin, rather than
-  writing a raw sample to disk.
+- `m1_ingestion/scanner.py` must not invoke host clamscan. Its stdin implementation
+  writes plaintext temp files too; piping bytes to it is not a custody fix.
 
 ## Next one priority
 
-**Harden the M8 upload stream and sample custody.** The route still calls
-`await file.read()` before checking the cap. Investigate multipart spooling as
-well as application buffering: `UploadFile` can put a large plaintext upload in
-a temporary file before the handler starts. Enforce limits while receiving
-bytes, preserve M1 encrypted storage, and test rejection/cleanup without live
-malware. Do not claim a bounded `file.read()` alone prevents framework spooling.
+**Enforce authentication on M1's service endpoints.** M7/M8 authenticate before
+receiving samples, but M1's `/samples` and raw sample/metadata retrieval routes
+still accept unauthenticated requests. Require the appropriate authenticated
+module/user identities, preserve M7 proxy compatibility, and add request-level
+tests for rejection before body reads and for authorized retrieval. Do not
+combine this with sandbox provisioning or detection changes.
 
 Keep this Dev3 work within M1/M7/M8 and related tests/docs. Detection quality
 (M2/M4/M5) and sandbox infrastructure (M3/CAPE) remain the other developers'

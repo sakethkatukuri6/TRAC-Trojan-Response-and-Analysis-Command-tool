@@ -13,6 +13,7 @@ import sys
 import webbrowser
 
 from m1_ingestion.vault import MAX_FILE_SIZE
+from m1_ingestion.uploads import SampleUpload, receive_sample_upload, sample_upload_openapi
 from m7_core.contract.loader import get_platform_version
 from m7_core.services.analysis_service import load_stored_document
 from m8_ui_devops.evidence import build_presentation
@@ -69,7 +70,7 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
     pipeline and the finished document is persisted by M7, which owns
     pipeline and database state. M8 never writes analysis state itself.
     """
-    from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+    from fastapi import Depends, FastAPI, HTTPException, Request, Response
     from fastapi.middleware.cors import CORSMiddleware
     from sqlalchemy.orm import Session
 
@@ -171,24 +172,17 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
             return {"authenticated": False}
         return {"authenticated": True, "username": user.get("username"), "role": user.get("role")}
 
-    @app.post("/api/samples/upload", summary="Analyse an uploaded sample")
+    @app.post("/api/samples/upload", summary="Analyse an uploaded sample", openapi_extra=sample_upload_openapi())
     async def upload_sample_endpoint(
-        file: UploadFile = File(...),
-        archive_password: str = Form(DEFAULT_ARCHIVE_PASSWORD),
-        db: Session = Depends(get_db),
         operator: dict = Depends(require_console_user()),
+        upload: SampleUpload = Depends(receive_sample_upload),
+        db: Session = Depends(get_db),
     ):
-        content = await file.read()
-        if len(content) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"File exceeds the {MAX_FILE_SIZE} byte upload cap")
-        if not content:
-            raise HTTPException(status_code=422, detail="Uploaded file is empty")
-
         try:
             document = run_full_pipeline(
-                raw_bytes=content,
-                original_filename=file.filename or "sample.bin",
-                archive_password=archive_password,
+                raw_bytes=upload.data.getvalue(),
+                original_filename=upload.filename,
+                archive_password=upload.archive_password or DEFAULT_ARCHIVE_PASSWORD,
             )
         except ArchiveRejected as exc:
             status_code = 413 if exc.code == "PAYLOAD_TOO_LARGE" else 400

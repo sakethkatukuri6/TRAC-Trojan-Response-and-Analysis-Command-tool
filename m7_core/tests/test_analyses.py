@@ -5,6 +5,8 @@ import pytest
 from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import HTTPException
+from fastapi import Response
+from types import SimpleNamespace
 from m1_ingestion.vault import MAX_FILE_SIZE
 from m7_core.api.app import app
 from m7_core.api.routers.analyses import upload_sample
@@ -110,16 +112,12 @@ def test_capped_stream_enforces_cap_while_streaming():
 @pytest.mark.asyncio
 async def test_upload_sample_oversized_file_size_rejected_413():
     """Verify a file above the contract cap is rejected with 413 without being read."""
-    mock_file = AsyncMock()
-    mock_file.size = MAX_FILE_SIZE + 1
-    mock_file.file = io.BytesIO(b"oversized")
-    mock_response = AsyncMock()
+    upload = SimpleNamespace(size=MAX_FILE_SIZE + 1)
 
     with pytest.raises(HTTPException) as exc:
         await upload_sample(
-            response=mock_response,
-            file=mock_file,
-            archive_password=None,
+            response=Response(),
+            upload=upload,
             auth_identity={"role": "analyst"},
             intake_client=AsyncMock(),
         )

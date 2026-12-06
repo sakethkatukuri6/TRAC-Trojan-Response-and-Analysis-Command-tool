@@ -105,6 +105,34 @@ results and pending uploads from the console, and a session expiry prompts for
 sign-in. The login page, basic `/api/health` probe, and `/metrics` remain available
 without a session for startup and monitoring.
 
+### Upload storage and limits
+
+M1 `/samples`, M7 `/api/v1/samples`, and M8 `/api/samples/upload` share the
+streaming multipart reader in `m1_ingestion/uploads.py`. It reads incoming ASGI
+chunks into a capped memory buffer, without FastAPI/Starlette's temporary-file
+spooling. Protected M7/M8 routes authenticate before consuming sample bytes.
+The existing analyzers require a full sample in RAM: this is a per-request
+memory bound, not a constant-memory analysis engine.
+
+- File bytes are capped at the contract's 100 MiB, including chunked requests
+  without `Content-Length`. Over-limit files return `413` during receipt.
+- Multipart framing/metadata has a separate 64 KiB request allowance; headers
+  and each text field are limited to 8 KiB. Duplicate files/fields, unsupported
+  parts, truncated forms, and disconnects are rejected before vault ingestion.
+- Buffers close on success, rejection, cancellation, and handler failure. Only
+  encrypted, defanged sample bytes are persisted by M1; parsed hashes and other
+  analysis evidence are stored by M7.
+- The host does not auto-run `clamscan`, even through stdin, because its
+  [stdin implementation](https://github.com/Cisco-Talos/clamav/blob/main/clamscan/manager.c)
+  writes its own plaintext temporary file. The in-memory EICAR test-signature
+  check remains; other samples report first-pass `clamav_result=not_run`.
+  Real M2 PE analysis and local YARA scanning continue to run.
+- Deployments using the supplied `reverse_proxy/nginx.conf` must reload it to
+  apply `proxy_request_buffering off` with upstream HTTP/1.1. A different reverse
+  proxy must also stream request bodies; fixing the Python reader alone cannot
+  control a separate proxy's disk buffering. See the
+  [Nginx request-buffering documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_request_buffering).
+
 - MalwareBazaar archives are protected with `infected`, which is the default.
 - Archive payloads are extracted **in memory only**. The submission is rejected
   before anything is ingested when the archive has no file entry, an unsafe
@@ -188,13 +216,27 @@ npm ci --prefix m8_ui_devops/tests/browser
 npm test --prefix m8_ui_devops/tests/browser
 ```
 
-These five checks start a disposable local console with its own SQLite database,
+These six checks start a disposable local console with its own SQLite database,
 encrypted vault, reports directory, and a generated benign PE. They cover the
 real login form, authenticated data loading, logout, expired sessions, and a
-delayed response arriving after logout. No sample is executed. For other local
+delayed response arriving after logout, and a real browser upload over 1 MiB
+with temporary-file spooling forbidden. No sample is executed. For other local
 setups, set `TRAC_TEST_PYTHON` to the Python executable and either
 `TRAC_TEST_BROWSER_CHANNEL` (for example `chrome`) or
 `TRAC_TEST_BROWSER_EXECUTABLE` to an installed Chromium browser executable.
+
+An optional live reverse-proxy check requires local Nginx and OpenSSL executables:
+
+```powershell
+.\.venv\Scripts\python.exe m8_ui_devops/tests/browser/check_proxy_upload.py `
+    --nginx "C:\tools\nginx\nginx.exe" --openssl "C:\tools\openssl.exe"
+```
+
+The check starts its own loopback-only Nginx with a temporary test certificate
+and an isolated console. With harmless bytes only, it first reproduces body
+spooling using the previous buffering setting, then verifies that the updated
+template accepts both sized and chunked uploads without body-temp-file warnings.
+It shuts down only its own processes and removes its temporary test data.
 
 ## Changing the contract
 Additive changes bump the minor version (1.1.0); breaking changes need a major bump and agreement from all four owners. Update fixtures and tests in the same PR.

@@ -9,12 +9,12 @@ Exposes:
 """
 from __future__ import annotations
 
-import io
 from typing import Optional
-from fastapi import FastAPI, File, Form, Header, HTTPException, Response, UploadFile, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
 from fastapi.responses import JSONResponse
 
 from m1_ingestion.vault import MAX_FILE_SIZE, SampleVault
+from m1_ingestion.uploads import SampleUpload, receive_sample_upload, sample_upload_openapi
 from m7_core.contract.loader import get_platform_version
 
 app = FastAPI(title="M1 Ingestion & Sample Vault Service", version=get_platform_version())
@@ -30,45 +30,19 @@ def health_check():
     return {"status": "ok", "service": "m1_ingestion"}
 
 
-@app.post("/samples")
+@app.post("/samples", openapi_extra=sample_upload_openapi(include_submitter=True))
 def upload_sample(
-    file: UploadFile = File(...),
-    archive_password: Optional[str] = Form(None),
-    submitter: Optional[str] = Form(None),
+    upload: SampleUpload = Depends(receive_sample_upload),
     authorization: Optional[str] = Header(None),
 ):
     """Intake sample: enforces the contract size cap, sanitizes the filename,
     then stores the payload encrypted and defanged.
     """
-    # Read file with size check
-    chunks = []
-    total_bytes = 0
-    raw_file = getattr(file, "file", file)
-
-    while True:
-        chunk = raw_file.read(1024 * 1024)  # 1 MiB chunks
-        if not chunk:
-            break
-        total_bytes += len(chunk)
-        if total_bytes > MAX_FILE_SIZE:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=f"File exceeds the {MAX_FILE_SIZE} byte upload cap",
-            )
-        chunks.append(chunk)
-
-    raw_data = b"".join(chunks)
-    if len(raw_data) == 0:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Uploaded file is empty",
-        )
-
     try:
         sample_rec, event_rec, is_duplicate = vault.ingest(
-            data=raw_data,
-            original_name=file.filename or "sample.bin",
-            submitter=submitter,
+            data=upload.data.getvalue(),
+            original_name=upload.filename,
+            submitter=upload.submitter,
         )
     except ValueError as exc:
         raise HTTPException(

@@ -7,6 +7,7 @@ import socket
 import sys
 import tempfile
 import threading
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -56,7 +57,10 @@ def main():
 
             threading.Thread(target=stop_on_input, daemon=True).start()
             print(json.dumps({"url": f"http://127.0.0.1:{port}"}), flush=True)
-            server.run(sockets=[listener])
+            # Automatic form parsing must not quietly return on a future route
+            # refactor. A browser upload must work with spooling forbidden.
+            with patch("starlette.formparsers.SpooledTemporaryFile", side_effect=AssertionError("Plaintext upload spooling is forbidden")):
+                server.run(sockets=[listener])
 
 
 if __name__ == "__main__":
