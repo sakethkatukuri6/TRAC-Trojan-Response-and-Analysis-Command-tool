@@ -110,7 +110,7 @@ without a session for startup and monitoring.
 M1 `/samples`, M7 `/api/v1/samples`, and M8 `/api/samples/upload` share the
 streaming multipart reader in `m1_ingestion/uploads.py`. It reads incoming ASGI
 chunks into a capped memory buffer, without FastAPI/Starlette's temporary-file
-spooling. Protected M7/M8 routes authenticate before consuming sample bytes.
+spooling. M1/M7/M8 routes authenticate before consuming sample bytes.
 The existing analyzers require a full sample in RAM: this is a per-request
 memory bound, not a constant-memory analysis engine.
 
@@ -151,11 +151,53 @@ memory bound, not a constant-memory analysis engine.
 ```powershell
 $env:MODULE_SECRET = "<32+ byte secret>"
 $env:USER_SECRET = "<32+ byte secret>"
+$env:M1_INTAKE_URL = "http://127.0.0.1:8001"
 .\.venv\Scripts\python.exe -m uvicorn m7_core.api.app:app --host 127.0.0.1 --port 8000
 ```
 
 Interactive OpenAPI documentation is at `http://127.0.0.1:8000/docs`. M7 is the
 only module that writes the database.
+
+### M1 service authentication
+
+Start M1 in a separate terminal from the same repository root, with the **same
+`MODULE_SECRET` and `USER_SECRET` values as M7**:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn m1_ingestion.app:app --host 127.0.0.1 --port 8001
+```
+
+M1's sample endpoints require `Authorization: Bearer <token>`. Use an existing
+account to obtain a user token from M7's JSON `POST /api/v1/auth/token` endpoint.
+An authenticated admin can provision module tokens through
+`POST /api/v1/auth/admin/module-token/{module_name}`; there is no public module
+token issuer. The console's session cookie is separate from these service API
+bearer tokens.
+
+| Operation | User roles | Module service identities |
+|---|---|---|
+| M1 `POST /samples`, M7 `POST /api/v1/samples` | `analyst`, `admin` | M1, M7 |
+| M1 `GET /samples/{vault_id}` (raw download) | `analyst`, `admin` | M1, M2, M3, M4, M5, M7 |
+| M1 `GET /samples/{vault_id}/metadata` | `analyst`, `admin` | M1-M8 |
+
+Missing, invalid, expired, or incomplete signed credentials return `401`; valid
+identities outside the permitted roles/modules return `403`. Upload rejection
+happens before reading sample bytes. Raw downloads are attachments, vault IDs
+must be UUIDs, and M1 sample responses use `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. M1 `/health` remains public.
+
+M7 still forwards authorized uploads with its own signed M7 service token;
+unauthorized callers cannot use it to bypass M1's upload policy. M1 retains
+encrypted storage and deduplication. If M1 rejects M7's service authentication,
+the proxy returns `502 M1_INTAKE_AUTH_FAILED`: check that the services share
+their signing configuration. Upstream authentication response bodies are not
+echoed to the caller.
+
+When neither secret is set in development, services in the same checkout share
+the existing ignored `.secrets` file. Separate checkouts/containers must receive
+the same keys explicitly. Production mode requires provisioned secrets. M8's
+in-process pipeline and its session login continue to work independently of
+the M1 HTTP routes.
 
 ## Configuration
 
@@ -167,7 +209,7 @@ only module that writes the database.
 | `TRAC_CAPE_URL` | CAPEv2 API base (`http://cape-host:8000` or `…/apiv2`); unset means the sandbox is skipped | unset |
 | `TRAC_CAPE_TOKEN` | CAPEv2 API token, sent as `Authorization: Token <value>` | unset |
 | `TRAC_CAPE_SNAPSHOT_REVERTED` | Operator attestation that the guest reverts to its clean snapshot after every task; without it a completed CAPE run still fails closed | unset |
-| `MODULE_SECRET`, `USER_SECRET` | M7 API JWT signing keys | `.secrets` file (refused in production) |
+| `MODULE_SECRET`, `USER_SECRET` | Shared M1/M7 JWT signing keys, also used by M8 session auth | `.secrets` file (refused in production) |
 | `TRAC_BOOTSTRAP_ADMIN_PASSWORD` | Initial `admin` password when the users table is empty; does not reset an existing account | random password printed once to the server terminal |
 | `TRAC_ENV`, `REQUIRE_DEPLOYMENT_SECRETS` | Fail closed unless secrets are provisioned | unset |
 | `M1_INTAKE_URL` | M1 service M7 proxies sample uploads to; unset makes intake return 503 | unset |

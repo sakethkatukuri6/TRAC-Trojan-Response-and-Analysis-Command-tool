@@ -5,6 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 from m1_ingestion.vault import MAX_FILE_SIZE
+from m1_ingestion.auth import require_sample_access
 from m1_ingestion.uploads import SampleUpload, receive_sample_upload, sample_upload_openapi
 from m7_core.database import get_db
 from m7_core.api.auth import get_authenticated_identity
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/api/v1", tags=["analyses"])
 @router.post("/samples", summary="Upload a sample", openapi_extra=sample_upload_openapi())
 async def upload_sample(
     response: Response,
-    auth_identity: dict = Depends(get_authenticated_identity),
+    auth_identity: dict = Depends(require_sample_access("upload")),
     upload: SampleUpload = Depends(receive_sample_upload),
     intake_client: M1IntakeClient = Depends(get_m1_intake_client),
 ):

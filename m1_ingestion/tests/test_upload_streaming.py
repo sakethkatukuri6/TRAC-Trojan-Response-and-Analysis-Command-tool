@@ -83,7 +83,7 @@ def endpoint(request, tmp_path, monkeypatch):
         app.dependency_overrides[get_db] = isolated_db
 
     client = TestClient(app)
-    if request.param == "m7":
+    if request.param in ("m1", "m7"):
         client.headers["Authorization"] = f"Bearer {token}"
     elif request.param == "m8":
         client.cookies.set(COOKIE_NAME, token)
@@ -214,7 +214,7 @@ async def test_disconnect_does_not_persist_partial_sample(endpoint):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["m7", "m8"], indirect=True)
+@pytest.mark.parametrize("endpoint", ["m1", "m7", "m8"], indirect=True)
 async def test_authentication_is_checked_before_reading_any_sample_bytes(endpoint):
     endpoint.client.headers.pop("Authorization", None)
     endpoint.client.cookies.clear()

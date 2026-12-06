@@ -9,7 +9,7 @@
 - Push only `m6-m7-contract-integration`. A later reviewed PR will merge it into
   `main`; do not push or merge `main` as part of routine development.
 - The old ACE fork and early-MVP state in previous handoffs are superseded.
-- This upload-streaming slice starts at `012fdf4`; use `git log -5 --oneline`
+- This M1-authentication slice starts at `d067cb4`; use `git log -5 --oneline`
   for its final commit after push. The target branch and canonical remote are unchanged.
 
 ## Qoder's last completed work
@@ -35,7 +35,7 @@ reader with no File/Form body parameters that could trigger framework spooling.
 The public multipart fields remain documented from the committed contract.
 The reader caps file bytes at the contract limit, rejects excessive metadata,
 duplicates, malformed/truncated bodies and disconnects, and closes its RAM
-buffer on every completion/failure/cancellation path. M7/M8 authenticate before
+buffer on every completion/failure/cancellation path. M1/M7/M8 authenticate before
 reading any sample bytes. M7 still proxies to M1; M8 still uses the real pipeline
 and M7 persistence. The static engine still needs the complete bounded sample
 in RAM; this change does not make analysis constant-memory.
@@ -49,6 +49,31 @@ spool sized or chunked uploads. Inputs are generated harmless bytes only.
 Host clamscan auto-execution is removed: `clamscan -` itself writes stdin to a
 plaintext temporary file. M1 keeps the in-memory EICAR test-signature check and
 reports `clamav_result=not_run` otherwise. Real M2 PE/YARA analysis is unchanged.
+
+## M1 sample endpoint authentication
+
+M1 now verifies M7's existing signed user/module JWTs. Tokens need a valid
+signature, expiry, subject, token type and role. `analyst`/`admin` users may
+upload, download, and read metadata. Module service tokens are restricted:
+
+- Upload: M1 and M7 only, including M7's proxy upload route.
+- Raw download: M1, M2, M3, M4, M5, M7.
+- Metadata: M1-M8.
+
+Missing/invalid/expired credentials return 401 with a Bearer challenge;
+authenticated identities outside the operation's permission set return 403.
+Rejection happens before receiving a sample or accessing the vault. Sample IDs
+are UUID-validated, downloads are attachments, and M1 sample responses disable
+caching and MIME sniffing. `/health` remains public. No host sample execution
+or plaintext upload spooling was added.
+
+M1 and M7 must share `MODULE_SECRET` and `USER_SECRET`. A shared development
+checkout uses the existing ignored `.secrets` fallback; separate service
+deployments need matching provisioned keys. M7 still sends its own signed M7
+service token to M1. Upstream 401/403 becomes a sanitized
+`502 M1_INTAKE_AUTH_FAILED`, with a signing-configuration hint and no echoed
+upstream response body. M8's cookie-authenticated in-process analysis path is
+unchanged. See README for the endpoint permission matrix and startup commands.
 
 ## Analysis path
 
@@ -96,13 +121,21 @@ encrypted vault, and reports directory, using a generated benign PE that is
 never executed. It does not use the operator's data or credentials. See README
 for Python/browser executable overrides.
 
-Verification for the upload-streaming slice: full `pytest -q` reports **548 passed,
+Verification for the M1-authentication slice: full `pytest -q` reports **669 passed,
 52 subtests passed** (including contract tests); the standalone contract runner
 reports **21 passed**; gates report **ok M1-M8**; the browser runner reports
-**6 passed**. The focused upload/scanner suite has **62 passing tests**.
-Live Nginx 1.30.8/TLS verification also passes: the old buffering setting creates
-a body tempfile, while the updated template streams sized and chunked uploads
-without spooling. The CLI tests now isolate their vault/key configuration so an
+**6 passed**, and `pip check` reports no broken requirements. New M1/M7 HTTP
+tests cover malformed/expired credentials, role/module permissions, rejection
+before body/vault access, real signed M7-to-M1 forwarding, deduplication, and
+sanitized upstream auth failures. A separate two-process Uvicorn smoke check
+also passes over real loopback HTTP with 1,450,000 benign sample bytes: proxy
+upload 202, duplicate 200, byte-identical authenticated download, metadata
+permissions, and 401/403 rejections. No plaintext marker appears in the vault.
+
+The preceding upload-streaming slice verified live Nginx 1.30.8/TLS: the old
+buffering setting creates a body tempfile, while the updated template streams
+sized and chunked uploads without spooling. That configuration is unchanged in
+the authentication slice. The CLI tests isolate their vault/key configuration so an
 operator vault or a prior run's duplicate sample cannot affect their expected IDs.
 `git diff --check` is clean. The pre-existing pytest-asyncio fixture-loop-scope
 deprecation remains. Local Python is 3.10; CI uses 3.11. If this machine's
@@ -122,12 +155,12 @@ checks; that malformed proxy entry breaks the installed httpx version.
 
 ## Next one priority
 
-**Enforce authentication on M1's service endpoints.** M7/M8 authenticate before
-receiving samples, but M1's `/samples` and raw sample/metadata retrieval routes
-still accept unauthenticated requests. Require the appropriate authenticated
-module/user identities, preserve M7 proxy compatibility, and add request-level
-tests for rejection before body reads and for authorized retrieval. Do not
-combine this with sandbox provisioning or detection changes.
+**Review and bound admission for concurrent uploads.** The current 100 MiB cap
+bounds each request's sample buffer, so deployment admission should also bound
+the number of simultaneous buffered uploads. Preserve authentication before
+body reads, return a clear overload response without reading rejected bodies,
+and release capacity on completion, failure and disconnect. Keep this separate
+from sandbox provisioning and detection changes.
 
 Keep this Dev3 work within M1/M7/M8 and related tests/docs. Detection quality
 (M2/M4/M5) and sandbox infrastructure (M3/CAPE) remain the other developers'

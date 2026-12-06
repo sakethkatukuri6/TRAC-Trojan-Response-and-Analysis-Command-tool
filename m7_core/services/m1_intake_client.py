@@ -86,6 +86,14 @@ class M1IntakeClient:
                 resp = await client.post("/samples", files=files, data=data, headers=headers)
                 if resp.status_code in (200, 202):
                     return resp.json()
+                elif resp.status_code in (401, 403):
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail={
+                            "code": "M1_INTAKE_AUTH_FAILED",
+                            "message": "M1 intake rejected M7 service authentication. Check shared signing configuration.",
+                        },
+                    )
                 elif resp.status_code == 413:
                     raise HTTPException(
                         status_code=status.HTTP_413_CONTENT_TOO_LARGE,
