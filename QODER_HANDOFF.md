@@ -9,7 +9,7 @@
 - Push only `m6-m7-contract-integration`. A later reviewed PR will merge it into
   `main`; do not push or merge `main` as part of routine development.
 - The old ACE fork and early-MVP state in previous handoffs are superseded.
-- This concurrent-upload slice starts at `d19630b`; use `git log -5 --oneline`
+- This upload-deadline slice starts at `31d4392`; use `git log -5 --oneline`
   for its final commit after push. The target branch and canonical remote are unchanged.
 
 ## Qoder's last completed work
@@ -95,6 +95,25 @@ when downstream M1 rejects for its own capacity. M7 preserves that rejection as
 upload retries or plaintext spooling were added. The setting is documented in
 README, `.env.example`, the Compose service environments, and OpenAPI.
 
+## Upload receipt deadline
+
+`TRAC_UPLOAD_RECEIVE_TIMEOUT_SECONDS` configures a positive finite total receipt
+deadline per admitted upload (default 120 seconds, read at service construction).
+Zero, negative, nonnumeric, NaN and infinite values prevent startup. The shared
+reader uses an absolute monotonic deadline and cancellable receipt task; a
+trickling client cannot extend its allowance by sending another chunk.
+
+Expiry returns `408 UPLOAD_RECEIVE_TIMEOUT` with no-store caching, cancels the
+reader, closes its RAM buffer and releases its slot before anything reaches
+the vault. Incomplete HTTP/1.x requests close their connection. The complete
+multipart body must finish before expiry, including the end of the stream.
+M7 preserves a downstream M1 408 without echoing the upstream body.
+
+The receipt timer ends before yielding to the handler, so analysis and M7
+forwarding are excluded. The slot and buffer still live through handler
+cleanup. Each service times its own receipt separately; proxy, HTTP-client and
+sandbox timeouts are independent. No retries or plaintext spooling were added.
+
 ## Analysis path
 
 The safe, evidence-backed path is implemented in `m7_core/services/pipeline_runner.py`:
@@ -141,23 +160,26 @@ encrypted vault, and reports directory, using a generated benign PE that is
 never executed. It does not use the operator's data or credentials. See README
 for Python/browser executable overrides.
 
-Verification for the concurrent-upload slice: full `pytest -q` reports **713 passed,
+Verification for the upload-deadline slice: full `pytest -q` reports **744 passed,
 52 subtests passed** (including contract tests); the standalone contract runner
 reports **21 passed**; gates report **ok M1-M8**; the browser runner reports
-**6 passed**. The focused admission/streaming/proxy suite reports **118 passed**.
-New tests cover saturation on all three routes, authentication under overload,
-health availability, invalid configuration, validation errors, disconnects,
-cancellation during receipt/handler work, buffer cleanup, slot reuse, and M7's
-upstream-overload response. The previous M1-authentication regressions remain
-in the full suite.
+**6 passed**. The focused deadline/admission/streaming/proxy suite reports
+**149 passed**. New cases cover invalid finite deadlines, stalls before bytes,
+after a sample prefix and after the final multipart boundary, continuous
+trickling, parser work that does not yield to the event loop, buffer closure,
+capacity reuse and a real M1 timeout through M7. A controlled handler runs past
+the receipt deadline while retaining its slot, proving analysis is excluded.
+Prior authentication, admission and plaintext-spooling regressions remain in
+the full suite. Test helpers restore temporary Starlette State settings
+explicitly: the installed pytest's dynamic-attribute undo can delete them.
 
 A three-process Uvicorn smoke check also passes over real loopback HTTP with
-capacity set to 1. For each of M1, M7 and M8, an admitted request gets
-`100 Continue`; the next authenticated header-only request gets 503 with
-retry/no-store headers, and an anonymous request gets 401. These probes send
-zero sample bytes. Health stays available, and closing the held connection
-allows a real benign upload to finish (M1/M7 202; M8 200). M7 also preserves a
-real downstream M1 capacity rejection as 503. No malware was executed.
+capacity set to 1 and a 0.3-second receipt deadline. For each of M1, M7 and M8,
+both a header-only stalled client and a client trickling multipart bytes every
+25 ms get `408 UPLOAD_RECEIVE_TIMEOUT`, no-store headers and a closed
+connection. No partial sample reaches the vault; health remains available and
+a subsequent benign upload succeeds (M1/M7 202; M8 200). All six live timeout
+checks pass. No malware was executed.
 
 The preceding upload-streaming slice verified live Nginx 1.30.8/TLS: the old
 buffering setting creates a body tempfile, while the updated template streams
@@ -182,11 +204,12 @@ checks; that malformed proxy entry breaks the installed httpx version.
 
 ## Next one priority
 
-**Bound how long an admitted client can occupy a slot during upload receipt.**
-Admission now bounds concurrent upload buffers, but a slow or stalled client
-can hold a slot until disconnect/cancellation. Add a configurable receipt
-deadline with explicit rejection and capacity/buffer cleanup tests. Keep this
-separate from sandbox execution deadlines, provisioning, and detection changes.
+**Keep the M8 API responsive while analysis runs.** Its async upload handler
+currently calls the blocking `run_full_pipeline` directly. Move that work off
+the event loop while preserving the admission slot through completion and
+leaving persistence with M7. Prove health/session requests remain responsive
+during a controlled long analysis, with cancellation and failure cleanup.
+Keep sandbox provisioning and detection changes in their developers' tracks.
 
 Keep this Dev3 work within M1/M7/M8 and related tests/docs. Detection quality
 (M2/M4/M5) and sandbox infrastructure (M3/CAPE) remain the other developers'

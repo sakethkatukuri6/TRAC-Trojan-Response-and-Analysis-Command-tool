@@ -23,6 +23,7 @@ paths:
       responses:
         "202": {description: Accepted; analysis queued, content: {application/json: {schema: {$ref: "#/components/schemas/Accepted"}}}}
         "200": {description: Duplicate; existing analysis returned, content: {application/json: {schema: {$ref: "#/components/schemas/Accepted"}}}}
+        "408": {description: Upload receipt deadline exceeded; partial sample discarded.}
         "413": {description: Too large}
         "422": {description: Validation error}
         "503":

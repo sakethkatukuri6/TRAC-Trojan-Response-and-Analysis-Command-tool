@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import asyncio
 import io
 from typing import AsyncIterator, Optional
 
@@ -25,7 +26,7 @@ except ImportError:  # compatibility with older python-multipart distributions
     from multipart.multipart import parse_options_header
 
 from m1_ingestion.vault import MAX_FILE_SIZE
-from m1_ingestion.admission import reserve_upload_slot
+from m1_ingestion.admission import reserve_upload_slot, upload_receive_timeout_error
 from m7_core.contract.loader import get_openapi_spec
 
 MAX_MULTIPART_OVERHEAD = 64 * 1024
@@ -50,7 +51,10 @@ def sample_upload_openapi(include_submitter: bool = False) -> dict:
     if include_submitter:
         schema = body["content"]["multipart/form-data"]["schema"]
         schema["properties"]["submitter"] = {"type": "string"}
-    return {"requestBody": body, "responses": {"503": deepcopy(operation["responses"]["503"])}}
+    return {
+        "requestBody": body,
+        "responses": {code: deepcopy(operation["responses"][code]) for code in ("408", "503")},
+    }
 
 
 class _SampleMultipartReader:
@@ -148,11 +152,39 @@ class _SampleMultipartReader:
         )
 
 
+async def _read_multipart_sample(request: Request, reader: _SampleMultipartReader, boundary: bytes, body_cap: int, deadline: float) -> SampleUpload:
+    callbacks = {name: getattr(reader, name) for name in (
+        "on_part_begin", "on_part_data", "on_part_end", "on_header_field",
+        "on_header_value", "on_header_end", "on_headers_finished", "on_end",
+    )}
+    parser = MultipartParser(boundary, callbacks)
+    received = 0
+    clock = asyncio.get_running_loop().time
+    try:
+        async for chunk in request.stream():
+            if clock() >= deadline:
+                raise asyncio.TimeoutError()
+            received += len(chunk)
+            if received > body_cap:
+                raise HTTPException(413, "Multipart upload exceeds the request size limit")
+            # Bound parser work per callback, and check the absolute deadline
+            # even if a prebuffered stream never suspends between its chunks.
+            for start in range(0, len(chunk), PARSER_CHUNK_SIZE):
+                parser.write(chunk[start:start + PARSER_CHUNK_SIZE])
+                if clock() >= deadline:
+                    raise asyncio.TimeoutError()
+        parser.finalize()
+        return reader.finish()
+    except (MultipartParseError, ClientDisconnect) as exc:
+        raise HTTPException(400, "Malformed or interrupted multipart upload") from exc
+
+
 async def receive_sample_upload(request: Request) -> AsyncIterator[SampleUpload]:
     """Read one sample with bounded metadata, never creating a temporary file.
 
     Authentication dependencies must precede this one on protected routes.
     Admission precedes buffer allocation/body reads and lasts through the handler.
+    A total receipt deadline cancels stalled readers before yielding to the handler.
     Cleanup runs on rejection, disconnect, handler failure, or normal completion.
     """
     with reserve_upload_slot(request):
@@ -170,26 +202,19 @@ async def receive_sample_upload(request: Request) -> AsyncIterator[SampleUpload]
                 raise HTTPException(413, "Multipart upload exceeds the request size limit")
 
         reader = _SampleMultipartReader()
-        callbacks = {name: getattr(reader, name) for name in (
-            "on_part_begin", "on_part_data", "on_part_end", "on_header_field",
-            "on_header_value", "on_header_end", "on_headers_finished", "on_end",
-        )}
         try:
-            parser = MultipartParser(boundary, callbacks)
-            received = 0
+            timeout = request.app.state.upload_receive_timeout_seconds
+            deadline = asyncio.get_running_loop().time() + timeout
             try:
-                async for chunk in request.stream():
-                    received += len(chunk)
-                    if received > body_cap:
-                        raise HTTPException(413, "Multipart upload exceeds the request size limit")
-                    # ASGI servers may supply large chunks; limit parser work/buffering
-                    # per callback even then. The sample itself stays capped in RAM.
-                    for start in range(0, len(chunk), PARSER_CHUNK_SIZE):
-                        parser.write(chunk[start:start + PARSER_CHUNK_SIZE])
-                parser.finalize()
-                upload = reader.finish()
-            except (MultipartParseError, ClientDisconnect) as exc:
-                raise HTTPException(400, "Malformed or interrupted multipart upload") from exc
+                upload = await asyncio.wait_for(
+                    _read_multipart_sample(request, reader, boundary, body_cap, deadline), timeout=timeout,
+                )
+            except asyncio.TimeoutError:
+                raise upload_receive_timeout_error(
+                    close_connection=request.scope.get("http_version", "1.1") in ("1.0", "1.1"),
+                ) from None
+            # The receipt timer ends here. Keep the admission reservation and
+            # sample buffer alive for the handler without timing out analysis.
             yield upload
         finally:
             reader.data.close()

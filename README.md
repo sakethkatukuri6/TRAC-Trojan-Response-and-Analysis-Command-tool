@@ -136,6 +136,17 @@ memory bound, not a constant-memory analysis engine.
   capacity. They bound concurrent upload buffers, not total analyzer memory.
   M7 and M1 have independent limits: M7 may already have buffered its bounded
   upload when downstream M1 reports that its own capacity is full.
+- Admitted uploads have a total receipt deadline of 120 seconds, configurable
+  with `TRAC_UPLOAD_RECEIVE_TIMEOUT_SECONDS` before startup (positive finite
+  seconds; fractional values are allowed). Receiving more chunks does not reset
+  it. The complete multipart body, including its ending, must arrive in time.
+  Expiry returns `408 UPLOAD_RECEIVE_TIMEOUT` with `Cache-Control: no-store`,
+  stops the reader, closes the buffer and releases the slot before vault intake.
+  An incomplete HTTP/1.x request also closes its connection.
+- The receipt timer ends before analysis or M7 forwarding begins; each
+  downstream M1 request has its own receipt deadline. M7 preserves M1's 408
+  response without echoing upstream details. Analysis, sandbox, proxy and HTTP
+  client timeouts remain separate settings.
 - The host does not auto-run `clamscan`, even through stdin, because its
   [stdin implementation](https://github.com/Cisco-Talos/clamav/blob/main/clamscan/manager.c)
   writes its own plaintext temporary file. The in-memory EICAR test-signature
@@ -221,6 +232,7 @@ the M1 HTTP routes.
 | `VAULT_STORAGE_PATH` | Directory holding encrypted, defanged samples | `m1_ingestion/data/vault` |
 | `VAULT_ENCRYPTION_KEY` | Fernet key for the vault | generated into `vault.key` |
 | `TRAC_MAX_CONCURRENT_UPLOADS` | Maximum active uploads per M1/M7/M8 worker; positive integer, read at startup | `2` |
+| `TRAC_UPLOAD_RECEIVE_TIMEOUT_SECONDS` | Total multipart receipt deadline after admission; positive finite seconds, read at startup | `120` |
 | `TRAC_CAPE_URL` | CAPEv2 API base (`http://cape-host:8000` or `…/apiv2`); unset means the sandbox is skipped | unset |
 | `TRAC_CAPE_TOKEN` | CAPEv2 API token, sent as `Authorization: Token <value>` | unset |
 | `TRAC_CAPE_SNAPSHOT_REVERTED` | Operator attestation that the guest reverts to its clean snapshot after every task; without it a completed CAPE run still fails closed | unset |
