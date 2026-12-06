@@ -11,6 +11,7 @@ import os
 from typing import Any, Dict, Optional
 import httpx
 from fastapi import HTTPException, status
+from m1_ingestion.admission import UPLOAD_CAPACITY_ERROR_CODE, upload_capacity_error
 from m1_ingestion.vault import MAX_FILE_SIZE
 from m7_core.api.auth import create_module_token
 
@@ -86,6 +87,19 @@ class M1IntakeClient:
                 resp = await client.post("/samples", files=files, data=data, headers=headers)
                 if resp.status_code in (200, 202):
                     return resp.json()
+                elif resp.status_code == 503:
+                    try:
+                        body = resp.json()
+                    except ValueError:
+                        body = None
+                    detail = body.get("detail") if isinstance(body, dict) else None
+                    if isinstance(detail, dict) and detail.get("code") == UPLOAD_CAPACITY_ERROR_CODE:
+                        raise upload_capacity_error()
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail={"code": "M1_INTAKE_UNAVAILABLE", "message": "M1 intake service is temporarily unavailable."},
+                        headers={"Retry-After": "1", "Cache-Control": "no-store"},
+                    )
                 elif resp.status_code in (401, 403):
                     raise HTTPException(
                         status_code=status.HTTP_502_BAD_GATEWAY,

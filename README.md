@@ -122,6 +122,20 @@ memory bound, not a constant-memory analysis engine.
 - Buffers close on success, rejection, cancellation, and handler failure. Only
   encrypted, defanged sample bytes are persisted by M1; parsed hashes and other
   analysis evidence are stored by M7.
+- Each M1, M7, and M8 service worker admits at most two uploads by default.
+  Set `TRAC_MAX_CONCURRENT_UPLOADS` to a positive integer before starting the
+  service to change this; invalid values prevent startup. Authentication runs
+  first. A full worker returns `503`, code `UPLOAD_CAPACITY_EXCEEDED`,
+  `Retry-After: 1`, and `Cache-Control: no-store` without allocating a sample
+  buffer or reading the request body. It does not queue the request.
+- A slot stays reserved through multipart receipt, M7 forwarding or M8 analysis,
+  and request cleanup. Completion, validation failure, disconnect, cancellation,
+  and handler errors release it. Health checks and other routes do not use
+  upload slots. M7 preserves M1's capacity rejection as a retryable `503`.
+- Limits are per application/worker, so additional workers and replicas multiply
+  capacity. They bound concurrent upload buffers, not total analyzer memory.
+  M7 and M1 have independent limits: M7 may already have buffered its bounded
+  upload when downstream M1 reports that its own capacity is full.
 - The host does not auto-run `clamscan`, even through stdin, because its
   [stdin implementation](https://github.com/Cisco-Talos/clamav/blob/main/clamscan/manager.c)
   writes its own plaintext temporary file. The in-memory EICAR test-signature
@@ -206,6 +220,7 @@ the M1 HTTP routes.
 | `DATABASE_URL` | M7 database URI | `sqlite:///./trac_dev.db` |
 | `VAULT_STORAGE_PATH` | Directory holding encrypted, defanged samples | `m1_ingestion/data/vault` |
 | `VAULT_ENCRYPTION_KEY` | Fernet key for the vault | generated into `vault.key` |
+| `TRAC_MAX_CONCURRENT_UPLOADS` | Maximum active uploads per M1/M7/M8 worker; positive integer, read at startup | `2` |
 | `TRAC_CAPE_URL` | CAPEv2 API base (`http://cape-host:8000` or `…/apiv2`); unset means the sandbox is skipped | unset |
 | `TRAC_CAPE_TOKEN` | CAPEv2 API token, sent as `Authorization: Token <value>` | unset |
 | `TRAC_CAPE_SNAPSHOT_REVERTED` | Operator attestation that the guest reverts to its clean snapshot after every task; without it a completed CAPE run still fails closed | unset |

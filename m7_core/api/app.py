@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from m1_ingestion.admission import configure_upload_admission
 from m7_core.contract.loader import get_openapi_spec, get_platform_version
 from m7_core.database import init_db
 from m7_core.api.routers import health, sections, actions, analyses, events, exports, auth_routes
@@ -24,6 +25,7 @@ def create_app() -> FastAPI:
         description=info.get("description", "M7 Core API and Orchestration"),
         lifespan=lifespan,
     )
+    configure_upload_admission(app)
 
     # Mount routers
     app.include_router(health.router)

@@ -25,6 +25,12 @@ paths:
         "200": {description: Duplicate; existing analysis returned, content: {application/json: {schema: {$ref: "#/components/schemas/Accepted"}}}}
         "413": {description: Too large}
         "422": {description: Validation error}
+        "503":
+          description: Intake unavailable or concurrent upload capacity full. Retry after an active upload finishes.
+          headers:
+            Retry-After:
+              description: Suggested seconds before retrying; no upload is queued automatically.
+              schema: {type: integer, minimum: 1}
   /analyses:
     get:
       summary: List analyses

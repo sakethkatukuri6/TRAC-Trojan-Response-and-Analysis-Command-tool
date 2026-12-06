@@ -14,11 +14,13 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 
 from m1_ingestion.vault import MAX_FILE_SIZE, SampleVault
+from m1_ingestion.admission import configure_upload_admission
 from m1_ingestion.auth import require_sample_access
 from m1_ingestion.uploads import SampleUpload, receive_sample_upload, sample_upload_openapi
 from m7_core.contract.loader import get_platform_version
 
 app = FastAPI(title="M1 Ingestion & Sample Vault Service", version=get_platform_version())
+configure_upload_admission(app)
 vault = SampleVault()
 
 

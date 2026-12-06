@@ -13,6 +13,7 @@ import sys
 import webbrowser
 
 from m1_ingestion.vault import MAX_FILE_SIZE
+from m1_ingestion.admission import configure_upload_admission
 from m1_ingestion.uploads import SampleUpload, receive_sample_upload, sample_upload_openapi
 from m7_core.contract.loader import get_platform_version
 from m7_core.services.analysis_service import load_stored_document
@@ -95,6 +96,7 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
     from m7_core.services.section_service import SectionStateConflictError
 
     app = FastAPI(title="TRAC Security Command Platform (M8)", version=get_platform_version())
+    configure_upload_admission(app)
 
     # The console is served by this same process, so it is same-origin and needs no
     # credentialed cross-origin access. `allow_origins=["*"]` with

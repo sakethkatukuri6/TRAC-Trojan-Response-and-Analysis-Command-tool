@@ -117,3 +117,22 @@ def test_upstream_authentication_failure_is_actionable_and_does_not_echo_credent
     assert "signing configuration" in response.json()["detail"]["message"]
     assert "must-never-escape" not in response.text
     assert "private-test-token" not in response.text
+
+
+@pytest.mark.parametrize("upstream_body", ["maintenance-private-detail", "[]", '{"detail":"maintenance-private-detail"}'])
+def test_unavailable_m1_returns_retryable_service_error_without_echoing_its_body(client, analyst_token, monkeypatch, upstream_body):
+    monkeypatch.setenv("M1_INTAKE_URL", "http://local-m1")
+
+    def unavailable_m1_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(lambda request: httpx.Response(503, text=upstream_body))
+        return REAL_ASYNC_CLIENT(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", unavailable_m1_client)
+    response = client.post(
+        "/api/v1/samples", files={"file": ("benign.bin", PAYLOAD)},
+        headers={"Authorization": f"Bearer {analyst_token}"},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "M1_INTAKE_UNAVAILABLE"
+    assert response.headers["Retry-After"] == "1"
+    assert "maintenance-private-detail" not in response.text

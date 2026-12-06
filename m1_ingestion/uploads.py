@@ -25,6 +25,7 @@ except ImportError:  # compatibility with older python-multipart distributions
     from multipart.multipart import parse_options_header
 
 from m1_ingestion.vault import MAX_FILE_SIZE
+from m1_ingestion.admission import reserve_upload_slot
 from m7_core.contract.loader import get_openapi_spec
 
 MAX_MULTIPART_OVERHEAD = 64 * 1024
@@ -44,11 +45,12 @@ class SampleUpload:
 
 def sample_upload_openapi(include_submitter: bool = False) -> dict:
     """Keep the published multipart interface while bypassing form auto-parsing."""
-    body = deepcopy(get_openapi_spec()["paths"]["/samples"]["post"]["requestBody"])
+    operation = get_openapi_spec()["paths"]["/samples"]["post"]
+    body = deepcopy(operation["requestBody"])
     if include_submitter:
         schema = body["content"]["multipart/form-data"]["schema"]
         schema["properties"]["submitter"] = {"type": "string"}
-    return {"requestBody": body}
+    return {"requestBody": body, "responses": {"503": deepcopy(operation["responses"]["503"])}}
 
 
 class _SampleMultipartReader:
@@ -150,42 +152,44 @@ async def receive_sample_upload(request: Request) -> AsyncIterator[SampleUpload]
     """Read one sample with bounded metadata, never creating a temporary file.
 
     Authentication dependencies must precede this one on protected routes.
+    Admission precedes buffer allocation/body reads and lasts through the handler.
     Cleanup runs on rejection, disconnect, handler failure, or normal completion.
     """
-    content_type, options = parse_options_header(request.headers.get("content-type"))
-    boundary = options.get(b"boundary", b"")
-    if content_type != b"multipart/form-data" or not boundary or len(boundary) > 200:
-        raise HTTPException(400, "Expected multipart/form-data with a valid boundary")
+    with reserve_upload_slot(request):
+        content_type, options = parse_options_header(request.headers.get("content-type"))
+        boundary = options.get(b"boundary", b"")
+        if content_type != b"multipart/form-data" or not boundary or len(boundary) > 200:
+            raise HTTPException(400, "Expected multipart/form-data with a valid boundary")
 
-    body_cap = MAX_FILE_SIZE + MAX_MULTIPART_OVERHEAD
-    content_length = request.headers.get("content-length")
-    if content_length is not None:
-        if not content_length.isascii() or not content_length.isdecimal():
-            raise HTTPException(400, "Invalid Content-Length")
-        if len(content_length) > 20 or int(content_length) > body_cap:
-            raise HTTPException(413, "Multipart upload exceeds the request size limit")
+        body_cap = MAX_FILE_SIZE + MAX_MULTIPART_OVERHEAD
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            if not content_length.isascii() or not content_length.isdecimal():
+                raise HTTPException(400, "Invalid Content-Length")
+            if len(content_length) > 20 or int(content_length) > body_cap:
+                raise HTTPException(413, "Multipart upload exceeds the request size limit")
 
-    reader = _SampleMultipartReader()
-    callbacks = {name: getattr(reader, name) for name in (
-        "on_part_begin", "on_part_data", "on_part_end", "on_header_field",
-        "on_header_value", "on_header_end", "on_headers_finished", "on_end",
-    )}
-    try:
-        parser = MultipartParser(boundary, callbacks)
-        received = 0
+        reader = _SampleMultipartReader()
+        callbacks = {name: getattr(reader, name) for name in (
+            "on_part_begin", "on_part_data", "on_part_end", "on_header_field",
+            "on_header_value", "on_header_end", "on_headers_finished", "on_end",
+        )}
         try:
-            async for chunk in request.stream():
-                received += len(chunk)
-                if received > body_cap:
-                    raise HTTPException(413, "Multipart upload exceeds the request size limit")
-                # ASGI servers may supply large chunks; limit parser work/buffering
-                # per callback even then. The sample itself stays capped in RAM.
-                for start in range(0, len(chunk), PARSER_CHUNK_SIZE):
-                    parser.write(chunk[start:start + PARSER_CHUNK_SIZE])
-            parser.finalize()
-            upload = reader.finish()
-        except (MultipartParseError, ClientDisconnect) as exc:
-            raise HTTPException(400, "Malformed or interrupted multipart upload") from exc
-        yield upload
-    finally:
-        reader.data.close()
+            parser = MultipartParser(boundary, callbacks)
+            received = 0
+            try:
+                async for chunk in request.stream():
+                    received += len(chunk)
+                    if received > body_cap:
+                        raise HTTPException(413, "Multipart upload exceeds the request size limit")
+                    # ASGI servers may supply large chunks; limit parser work/buffering
+                    # per callback even then. The sample itself stays capped in RAM.
+                    for start in range(0, len(chunk), PARSER_CHUNK_SIZE):
+                        parser.write(chunk[start:start + PARSER_CHUNK_SIZE])
+                parser.finalize()
+                upload = reader.finish()
+            except (MultipartParseError, ClientDisconnect) as exc:
+                raise HTTPException(400, "Malformed or interrupted multipart upload") from exc
+            yield upload
+        finally:
+            reader.data.close()

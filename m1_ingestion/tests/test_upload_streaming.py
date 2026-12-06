@@ -275,7 +275,7 @@ async def test_rejected_complete_form_closes_its_memory_buffer(parts, monkeypatc
     async def receive():
         return {"type": "http.request", "body": body, "more_body": False}
 
-    request = Request({"type": "http", "headers": [(b"content-type", content_type.encode())]}, receive)
+    request = Request({"type": "http", "app": m1.app, "headers": [(b"content-type", content_type.encode())]}, receive)
     dependency = uploads.receive_sample_upload(request)
     with pytest.raises(HTTPException) as error:
         await dependency.__anext__()
@@ -294,7 +294,7 @@ async def test_consumed_buffer_closes_after_the_handler_finishes_or_fails(handle
     async def receive():
         return {"type": "http.request", "body": body, "more_body": False}
 
-    request = Request({"type": "http", "headers": [(b"content-type", content_type.encode())]}, receive)
+    request = Request({"type": "http", "app": m1.app, "headers": [(b"content-type", content_type.encode())]}, receive)
     dependency = receive_sample_upload(request)
     upload = await dependency.__anext__()
     assert upload.data.getvalue() == b"only-in-ram"
@@ -322,7 +322,7 @@ async def test_cancelled_receive_closes_its_memory_buffer(monkeypatch):
     async def receive():
         raise asyncio.CancelledError()
 
-    request = Request({"type": "http", "headers": [(b"content-type", b"multipart/form-data; boundary=cancelled")]}, receive)
+    request = Request({"type": "http", "app": m1.app, "headers": [(b"content-type", b"multipart/form-data; boundary=cancelled")]}, receive)
     with pytest.raises(asyncio.CancelledError):
         await uploads.receive_sample_upload(request).__anext__()
     assert buffers[0].closed

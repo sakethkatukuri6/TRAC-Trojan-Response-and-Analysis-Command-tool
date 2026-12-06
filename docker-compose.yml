@@ -45,6 +45,7 @@ services:
       USER_SECRET: ${USER_SECRET:?USER_SECRET is required (see .env.example)}
       VAULT_STORAGE_PATH: /data/vault
       TRAC_REPORTS_DIR: /data/reports
+      TRAC_MAX_CONCURRENT_UPLOADS: ${TRAC_MAX_CONCURRENT_UPLOADS:-2}
       TRAC_CAPE_URL: ${TRAC_CAPE_URL:-}
       TRAC_CAPE_TOKEN: ${TRAC_CAPE_TOKEN:-}
     ports:
@@ -69,6 +70,7 @@ services:
       USER_SECRET: ${USER_SECRET:?USER_SECRET is required (see .env.example)}
       VAULT_STORAGE_PATH: /data/vault
       TRAC_REPORTS_DIR: /data/reports
+      TRAC_MAX_CONCURRENT_UPLOADS: ${TRAC_MAX_CONCURRENT_UPLOADS:-2}
       TRAC_CAPE_URL: ${TRAC_CAPE_URL:-}
       TRAC_CAPE_TOKEN: ${TRAC_CAPE_TOKEN:-}
     ports:

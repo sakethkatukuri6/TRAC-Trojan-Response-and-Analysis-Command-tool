@@ -9,7 +9,7 @@
 - Push only `m6-m7-contract-integration`. A later reviewed PR will merge it into
   `main`; do not push or merge `main` as part of routine development.
 - The old ACE fork and early-MVP state in previous handoffs are superseded.
-- This M1-authentication slice starts at `d067cb4`; use `git log -5 --oneline`
+- This concurrent-upload slice starts at `d19630b`; use `git log -5 --oneline`
   for its final commit after push. The target branch and canonical remote are unchanged.
 
 ## Qoder's last completed work
@@ -75,6 +75,26 @@ service token to M1. Upstream 401/403 becomes a sanitized
 upstream response body. M8's cookie-authenticated in-process analysis path is
 unchanged. See README for the endpoint permission matrix and startup commands.
 
+## Concurrent upload admission
+
+Each M1/M7/M8 application has a thread-safe, nonblocking admission gate set at
+construction by `TRAC_MAX_CONCURRENT_UPLOADS` (positive integer; default 2).
+Invalid configuration prevents startup. The shared upload reader reserves a
+slot after authentication and before buffer allocation or request-body reads.
+A full service immediately returns `503 UPLOAD_CAPACITY_EXCEEDED` with
+`Retry-After: 1` and `Cache-Control: no-store`; it does not queue the request.
+The reservation lasts through the handler and buffer cleanup, including M7's
+forwarding and M8's pipeline. Every failure/cancellation/disconnect path
+releases capacity. Health probes and other endpoints remain available.
+
+Gates are independent per application and worker, not a deployment-wide memory
+budget. Worker/replica counts multiply available slots; analyzers may make
+additional copies of a sample. M7 may already have buffered an admitted upload
+when downstream M1 rejects for its own capacity. M7 preserves that rejection as
+503 with retry guidance, and sanitizes other M1 503 responses. No automatic
+upload retries or plaintext spooling were added. The setting is documented in
+README, `.env.example`, the Compose service environments, and OpenAPI.
+
 ## Analysis path
 
 The safe, evidence-backed path is implemented in `m7_core/services/pipeline_runner.py`:
@@ -121,16 +141,23 @@ encrypted vault, and reports directory, using a generated benign PE that is
 never executed. It does not use the operator's data or credentials. See README
 for Python/browser executable overrides.
 
-Verification for the M1-authentication slice: full `pytest -q` reports **669 passed,
+Verification for the concurrent-upload slice: full `pytest -q` reports **713 passed,
 52 subtests passed** (including contract tests); the standalone contract runner
 reports **21 passed**; gates report **ok M1-M8**; the browser runner reports
-**6 passed**, and `pip check` reports no broken requirements. New M1/M7 HTTP
-tests cover malformed/expired credentials, role/module permissions, rejection
-before body/vault access, real signed M7-to-M1 forwarding, deduplication, and
-sanitized upstream auth failures. A separate two-process Uvicorn smoke check
-also passes over real loopback HTTP with 1,450,000 benign sample bytes: proxy
-upload 202, duplicate 200, byte-identical authenticated download, metadata
-permissions, and 401/403 rejections. No plaintext marker appears in the vault.
+**6 passed**. The focused admission/streaming/proxy suite reports **118 passed**.
+New tests cover saturation on all three routes, authentication under overload,
+health availability, invalid configuration, validation errors, disconnects,
+cancellation during receipt/handler work, buffer cleanup, slot reuse, and M7's
+upstream-overload response. The previous M1-authentication regressions remain
+in the full suite.
+
+A three-process Uvicorn smoke check also passes over real loopback HTTP with
+capacity set to 1. For each of M1, M7 and M8, an admitted request gets
+`100 Continue`; the next authenticated header-only request gets 503 with
+retry/no-store headers, and an anonymous request gets 401. These probes send
+zero sample bytes. Health stays available, and closing the held connection
+allows a real benign upload to finish (M1/M7 202; M8 200). M7 also preserves a
+real downstream M1 capacity rejection as 503. No malware was executed.
 
 The preceding upload-streaming slice verified live Nginx 1.30.8/TLS: the old
 buffering setting creates a body tempfile, while the updated template streams
@@ -155,12 +182,11 @@ checks; that malformed proxy entry breaks the installed httpx version.
 
 ## Next one priority
 
-**Review and bound admission for concurrent uploads.** The current 100 MiB cap
-bounds each request's sample buffer, so deployment admission should also bound
-the number of simultaneous buffered uploads. Preserve authentication before
-body reads, return a clear overload response without reading rejected bodies,
-and release capacity on completion, failure and disconnect. Keep this separate
-from sandbox provisioning and detection changes.
+**Bound how long an admitted client can occupy a slot during upload receipt.**
+Admission now bounds concurrent upload buffers, but a slow or stalled client
+can hold a slot until disconnect/cancellation. Add a configurable receipt
+deadline with explicit rejection and capacity/buffer cleanup tests. Keep this
+separate from sandbox execution deadlines, provisioning, and detection changes.
 
 Keep this Dev3 work within M1/M7/M8 and related tests/docs. Detection quality
 (M2/M4/M5) and sandbox infrastructure (M3/CAPE) remain the other developers'
