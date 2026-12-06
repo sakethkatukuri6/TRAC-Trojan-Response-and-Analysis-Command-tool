@@ -69,8 +69,8 @@ class TestConsoleOriginPolicy(unittest.TestCase):
         self.assertEqual(client.get("/terms").status_code, 200)
         self.assertEqual(client.get("/api/health").status_code, 200)
         sandbox_res = client.get("/api/health/sandbox")
-        self.assertEqual(sandbox_res.status_code, 200)
-        self.assertIn("status", sandbox_res.json())
+        # Queue and sandbox details belong to the authenticated console.
+        self.assertEqual(sandbox_res.status_code, 401)
 
         # Airgapped vendor static files
         self.assertEqual(client.get("/vendor/react.production.min.js").status_code, 200)

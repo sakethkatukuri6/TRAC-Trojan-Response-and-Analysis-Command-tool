@@ -69,15 +69,41 @@ need them to run the platform.
 ## Run the analyst console (M8 over M7)
 
 ```powershell
+$bootstrapPassword = Read-Host "Initial console admin password" -AsSecureString
+$env:TRAC_BOOTSTRAP_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new("", $bootstrapPassword).Password
+Remove-Variable bootstrapPassword
 .\.venv\Scripts\python.exe -m m8_ui_devops.cli --serve-ui --port 8088 --open-browser
 ```
 
-The console is served at `http://127.0.0.1:8088`. Upload from the page, or:
+The console is served at `http://127.0.0.1:8088`. On an empty database it creates
+the `admin` user using `TRAC_BOOTSTRAP_ADMIN_PASSWORD`; without that setting it
+prints a one-time random password to the server terminal. The setting does not
+reset an existing account. Sign in through **LOGIN** before viewing analyses,
+downloading reports, checking sandbox details, or uploading samples. Both
+`analyst` and `admin` accounts can use those routes.
+
+For scripted requests, log in and retain the returned cookie. This PowerShell
+example prompts for the account password without putting it in command history:
 
 ```powershell
-curl.exe -F "file=@C:\samples\sample.zip" http://127.0.0.1:8088/api/samples/upload
-curl.exe -F "file=@C:\samples\sample.zip" -F "archive_password=infected" http://127.0.0.1:8088/api/samples/upload
+$credential = Get-Credential -UserName admin -Message "TRAC console login"
+$loginBody = @{
+    username = $credential.UserName
+    password = $credential.GetNetworkCredential().Password
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8088/api/auth/login `
+    -ContentType application/json -Body $loginBody -SessionVariable tracSession
+Remove-Variable loginBody, credential
+Invoke-RestMethod -Uri http://127.0.0.1:8088/api/analyses -WebSession $tracSession
+# Use the browser's Upload Sample control to submit a benign test file.
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8088/api/auth/logout -WebSession $tracSession
 ```
+
+Private routes return `401` when the session is missing/expired and `403` for
+other roles. Their responses disable browser caching. Logout clears the loaded
+results and pending uploads from the console, and a session expiry prompts for
+sign-in. The login page, basic `/api/health` probe, and `/metrics` remain available
+without a session for startup and monitoring.
 
 - MalwareBazaar archives are protected with `infected`, which is the default.
 - Archive payloads are extracted **in memory only**. The submission is rejected
@@ -95,7 +121,8 @@ curl.exe -F "file=@C:\samples\sample.zip" -F "archive_password=infected" http://
 ## Run the M7 REST API (optional)
 
 ```powershell
-$env:MODULE_SECRET = "<32+ byte secret>"   $env:USER_SECRET = "<32+ byte secret>"
+$env:MODULE_SECRET = "<32+ byte secret>"
+$env:USER_SECRET = "<32+ byte secret>"
 .\.venv\Scripts\python.exe -m uvicorn m7_core.api.app:app --host 127.0.0.1 --port 8000
 ```
 
@@ -113,6 +140,7 @@ only module that writes the database.
 | `TRAC_CAPE_TOKEN` | CAPEv2 API token, sent as `Authorization: Token <value>` | unset |
 | `TRAC_CAPE_SNAPSHOT_REVERTED` | Operator attestation that the guest reverts to its clean snapshot after every task; without it a completed CAPE run still fails closed | unset |
 | `MODULE_SECRET`, `USER_SECRET` | M7 API JWT signing keys | `.secrets` file (refused in production) |
+| `TRAC_BOOTSTRAP_ADMIN_PASSWORD` | Initial `admin` password when the users table is empty; does not reset an existing account | random password printed once to the server terminal |
 | `TRAC_ENV`, `REQUIRE_DEPLOYMENT_SECRETS` | Fail closed unless secrets are provisioned | unset |
 | `M1_INTAKE_URL` | M1 service M7 proxies sample uploads to; unset makes intake return 503 | unset |
 | `M7_API_URL` | M7 API origin M6 calls; unset uses the server published in `contract/api/openapi.yaml` | that server |
@@ -143,13 +171,30 @@ checks - is covered in [CAPE_LOCAL_LAB.md](CAPE_LOCAL_LAB.md).
 .\.venv\Scripts\python.exe contract\tools\check_all.py --repo-root .
 ```
 
-On a clean install of `requirements.txt` the expected results are `203 passed`,
-`Ran 21 tests ... OK`, and `ok` for M1 through M8. The module suite includes
+The suite must finish without failures, the contract runner must report
+`Ran 21 tests ... OK`, and the module gate must report `ok` for M1 through M8.
+The module suite includes
 `m3_dynamic/tests/test_cape_adapter.py`, which drives the CAPEv2 adapter through a
 mocked HTTP transport (no sandbox, no credentials, nothing executed);
 `m7_core/tests/test_real_pe_static.py`, which parses a generated benign PE32+
 image (never executed) to prove the real `pefile` path; and
 `m7_core/tests/test_zip_intake.py`, which covers the archive rejection rules.
+
+Optional console browser checks use Node.js 20+, the Python `.venv` above, and
+an installed Microsoft Edge (Windows) or Google Chrome (Linux/macOS):
+
+```powershell
+npm ci --prefix m8_ui_devops/tests/browser
+npm test --prefix m8_ui_devops/tests/browser
+```
+
+These five checks start a disposable local console with its own SQLite database,
+encrypted vault, reports directory, and a generated benign PE. They cover the
+real login form, authenticated data loading, logout, expired sessions, and a
+delayed response arriving after logout. No sample is executed. For other local
+setups, set `TRAC_TEST_PYTHON` to the Python executable and either
+`TRAC_TEST_BROWSER_CHANNEL` (for example `chrome`) or
+`TRAC_TEST_BROWSER_EXECUTABLE` to an installed Chromium browser executable.
 
 ## Changing the contract
 Additive changes bump the minor version (1.1.0); breaking changes need a major bump and agreement from all four owners. Update fixtures and tests in the same PR.

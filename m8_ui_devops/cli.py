@@ -110,6 +110,15 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
     install_metrics_middleware(app, service="m8-ui")
     app.add_api_route("/metrics", metrics_endpoint, methods=["GET"], include_in_schema=False)
 
+    @app.middleware("http")
+    async def prevent_private_response_caching(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith(("/api/analyses", "/api/reports/", "/api/auth/")) or request.url.path == "/api/health/sandbox":
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    console_access = Depends(require_console_user())
+
     def load_document(analysis_id: str, db: Session):
         doc = AnalysisService(db).get_analysis_document(analysis_id)
         if not doc:
@@ -120,16 +129,16 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
     def health_check():
         return {"status": "ok", "module": "M8_UI_DEVOPS", "version": get_platform_version()}
 
-    @app.get("/api/health/sandbox", summary="CAPEv2 sandbox health and queue status")
+    @app.get("/api/health/sandbox", summary="CAPEv2 sandbox health and queue status", dependencies=[console_access])
     def sandbox_health_check():
         from m3_dynamic.inference_engine import check_cape_health
         return check_cape_health()
 
-    @app.get("/api/analyses", summary="List analyses persisted by M7")
+    @app.get("/api/analyses", summary="List analyses persisted by M7", dependencies=[console_access])
     def list_analyses(db: Session = Depends(get_db)):
         return AnalysisService(db).list_analyses(limit=100)
 
-    @app.get("/api/analyses/{analysis_id}/view", summary="Contract document with evidence labels")
+    @app.get("/api/analyses/{analysis_id}/view", summary="Contract document with evidence labels", dependencies=[console_access])
     def get_analysis_view(analysis_id: str, db: Session = Depends(get_db)):
         doc = load_document(analysis_id, db)
         return {"document": doc, "presentation": build_presentation(doc)}
@@ -196,7 +205,7 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
 
         return {"document": document, "presentation": build_presentation(document)}
 
-    @app.get("/api/reports/{analysis_id}/pdf")
+    @app.get("/api/reports/{analysis_id}/pdf", dependencies=[console_access])
     def get_report_pdf(analysis_id: str, db: Session = Depends(get_db)):
         doc = load_document(analysis_id, db)
         out_path = Path(DEFAULT_REPORTS_DIR) / f"{analysis_id}.pdf"
@@ -204,7 +213,7 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
         generate_pdf_report(doc, out_path)
         return Response(content=out_path.read_bytes(), media_type="application/pdf")
 
-    @app.get("/api/reports/{analysis_id}/html")
+    @app.get("/api/reports/{analysis_id}/html", dependencies=[console_access])
     def get_report_html(analysis_id: str, db: Session = Depends(get_db)):
         doc = load_document(analysis_id, db)
         html = generate_html_report(doc)

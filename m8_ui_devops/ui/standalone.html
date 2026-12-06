@@ -130,8 +130,11 @@
       const [apiOnline, setApiOnline] = useState(false);
       const [bootError, setBootError] = useState(null);
       const fileInputRef = useRef(null);
+      const sessionGeneration = useRef(0);
+      const privateRequests = useRef(new Set());
 
-      const active = views[selectedId] || null;
+      const hasConsoleAccess = Boolean(session && session.authenticated && ["analyst", "admin"].includes(session.role));
+      const active = hasConsoleAccess ? (views[selectedId] || null) : null;
       const doc = active ? active.document : null;
       const vm = active ? active.presentation : EMPTY;
       const staticEvidence = vm.static_evidence || EMPTY.static_evidence;
@@ -152,14 +155,65 @@
         showToast("Copied: " + String(text).slice(0, 16) + "...");
       };
 
-      const refreshSession = async () => {
-        try {
-          const res = await fetch("/api/auth/me");
-          if (res.ok) setSession(await res.json());
-        } catch (err) { /* health indicator already reports API state */ }
+      const clearPrivateState = () => {
+        sessionGeneration.current += 1;
+        privateRequests.current.forEach(controller => controller.abort());
+        privateRequests.current.clear();
+        setSummaries([]);
+        setViews({});
+        setSelectedId(null);
+        setBootError(null);
+        setIsUploadOpen(false);
+        setSelectedFile(null);
+        setArchivePassword("");
+        setUploadLoading(false);
       };
 
-      useEffect(() => { refreshSession(); }, []);
+      const privateFetch = async (url, options = {}) => {
+        const generation = sessionGeneration.current;
+        const controller = new AbortController();
+        privateRequests.current.add(controller);
+        try {
+          const response = await fetch(url, { ...options, cache: "no-store", signal: controller.signal });
+          if (generation !== sessionGeneration.current) return null;
+          if (response.status === 401) {
+            clearPrivateState();
+            setSession(null);
+            setLoginError("Your session has expired. Sign in again.");
+            setLoginOpen(true);
+            return null;
+          }
+          if (response.status === 403) {
+            clearPrivateState();
+            setBootError("Your account does not have permission to access the console. Contact an administrator.");
+            return null;
+          }
+          return response;
+        } finally {
+          privateRequests.current.delete(controller);
+        }
+      };
+
+      const refreshSession = async () => {
+        const generation = sessionGeneration.current;
+        try {
+          const res = await fetch("/api/auth/me", { cache: "no-store" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const payload = await res.json();
+          if (generation !== sessionGeneration.current) return;
+          setApiOnline(true);
+          if (!payload.authenticated) clearPrivateState();
+          setSession(payload);
+        } catch (err) {
+          if (generation === sessionGeneration.current) setApiOnline(false);
+        }
+      };
+
+      useEffect(() => {
+        refreshSession();
+        window.addEventListener("focus", refreshSession);
+        return () => window.removeEventListener("focus", refreshSession);
+      }, []);
 
       const handleLogin = async (e) => {
         e.preventDefault();
@@ -175,6 +229,7 @@
             setLoginError((payload && payload.detail) || "Login failed (HTTP " + res.status + ")");
             return;
           }
+          clearPrivateState();
           setSession({ authenticated: true, username: payload.username, role: payload.role });
           setLoginOpen(false);
           setLoginUsername("");
@@ -186,31 +241,50 @@
       };
 
       const handleLogout = async () => {
-        try { await fetch("/api/auth/logout", { method: "POST" }); } catch (err) {}
-        setSession(null);
-        showToast("Signed out.");
+        clearPrivateState();
+        try {
+          const res = await fetch("/api/auth/logout", { method: "POST" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          setSession(null);
+          showToast("Signed out.");
+        } catch (err) {
+          showToast("Sign out failed. Please try again.");
+        }
       };
 
       const loadAnalysis = async (id) => {
+        const generation = sessionGeneration.current;
         try {
-          const res = await fetch(`/api/analyses/${id}/view`);
+          const res = await privateFetch(`/api/analyses/${id}/view`);
+          if (!res) return null;
           if (!res.ok) throw new Error("HTTP " + res.status);
           const payload = await res.json();
+          if (generation !== sessionGeneration.current) return null;
           setViews(prev => ({ ...prev, [id]: payload }));
           setApiOnline(true);
           return payload;
         } catch (err) {
+          if (err.name === "AbortError" || generation !== sessionGeneration.current) return null;
           setBootError("Could not load analysis " + id + ": " + err.message);
           return null;
         }
       };
 
       useEffect(() => {
+        if (!session || !session.authenticated) return;
+        if (!hasConsoleAccess) {
+          setBootError("Your account does not have permission to access the console. Contact an administrator.");
+          return;
+        }
+        let cancelled = false;
+        const generation = sessionGeneration.current;
         (async () => {
           try {
-            const res = await fetch("/api/analyses");
+            const res = await privateFetch("/api/analyses");
+            if (!res) return;
             if (!res.ok) throw new Error("HTTP " + res.status);
             const list = await res.json();
+            if (cancelled || generation !== sessionGeneration.current) return;
             setSummaries(list);
             setApiOnline(true);
             if (list.length) {
@@ -220,11 +294,22 @@
               await loadAnalysis(targetId);
             }
           } catch (err) {
+            if (cancelled || err.name === "AbortError" || generation !== sessionGeneration.current) return;
             setApiOnline(false);
             setBootError("M7 API is unreachable (" + err.message + "). No analysis can be shown.");
           }
         })();
-      }, []);
+        return () => { cancelled = true; };
+      }, [session && session.authenticated, session && session.username, session && session.role]);
+
+      const openUpload = () => {
+        if (hasConsoleAccess) {
+          setIsUploadOpen(true);
+        } else {
+          setLoginError(null);
+          setLoginOpen(true);
+        }
+      };
 
       const handleFileSelected = (file) => {
         if (!file) return;
@@ -246,7 +331,9 @@
       };
 
       const handleUploadSubmit = async () => {
+        if (!hasConsoleAccess) { openUpload(); return; }
         if (!selectedFile) return;
+        const generation = sessionGeneration.current;
         setUploadLoading(true);
         const formData = new FormData();
         formData.append("file", selectedFile);
@@ -255,8 +342,10 @@
         if (archivePassword.trim()) formData.append("archive_password", archivePassword);
 
         try {
-          const response = await fetch("/api/samples/upload", { method: "POST", body: formData });
+          const response = await privateFetch("/api/samples/upload", { method: "POST", body: formData });
+          if (!response) return;
           const raw = await response.text();
+          if (generation !== sessionGeneration.current) return;
           let payload = null;
           try { payload = JSON.parse(raw); } catch (e) { payload = null; }
 
@@ -281,9 +370,10 @@
           setApiOnline(true);
           showToast("Analysed " + payload.document.sample.original_name + " (" + payload.presentation.sandbox.label + ")");
         } catch (err) {
+          if (err.name === "AbortError" || generation !== sessionGeneration.current) return;
           showToast("Upload failed: " + err.message);
         } finally {
-          setUploadLoading(false);
+          if (generation === sessionGeneration.current) setUploadLoading(false);
         }
       };
 
@@ -340,7 +430,7 @@
                 )}
               </div>
               <button
-                onClick={() => session && session.authenticated ? setIsUploadOpen(true) : showToast("Error: Sign in with an analyst account before uploading samples.")}
+                onClick={openUpload}
                 className="flex items-center gap-1.5 px-3 py-1 rounded bg-[#1565c0] hover:bg-[#1976d2] text-white text-xs font-mono font-bold transition shadow-sm cursor-pointer"
               >
                 <span>+ Upload Sample</span>
@@ -370,10 +460,10 @@
                     </button>
                   ))}
                   {!summaries.length && (
-                    <span className="text-slate-600 px-2 py-1.5">No analyses recorded yet.</span>
+                    <span className="text-slate-600 px-2 py-1.5">{hasConsoleAccess ? "No analyses recorded yet." : "Sign in to view analyses."}</span>
                   )}
                   <button
-                    onClick={() => setIsUploadOpen(true)}
+                    onClick={openUpload}
                     className="px-2.5 py-1.5 rounded flex items-center gap-1 border border-dashed border-[#1565c0] text-[#42a5f5] hover:bg-[#121924] transition font-mono text-[11px] cursor-pointer shrink-0"
                   >
                     <span>+ Ingest File</span>
@@ -393,7 +483,7 @@
 
             {!doc ? (
               <div className="bg-[#0b1017] border border-[#1c2636] rounded p-8 text-center text-xs font-mono text-slate-500 anim-layer-3">
-                No analysis selected. Upload a sample to run the real pipeline.
+                {hasConsoleAccess ? "No analysis selected. Upload a sample to run the real pipeline." : "Sign in with an analyst or administrator account to view analyses and reports."}
               </div>
             ) : (
               <>

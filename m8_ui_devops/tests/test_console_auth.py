@@ -7,10 +7,13 @@ role enforcement on the upload route, and logout.
 from __future__ import annotations
 
 import io
+import json
 import os
+from datetime import timedelta
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -58,6 +61,10 @@ class ConsoleAuthTests(unittest.TestCase):
 
         app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        reports = mock.patch("m8_ui_devops.cli.DEFAULT_REPORTS_DIR", str(tmp / "reports"))
+        reports.start()
+        self.addCleanup(reports.stop)
 
     def _restore_vault_env(self):
         if self._old_vault is None:
@@ -69,6 +76,122 @@ class ConsoleAuthTests(unittest.TestCase):
         return self.client.post(
             "/api/auth/login", json={"username": username, "password": password}
         )
+
+    def _store_analysis(self):
+        from m7_core.services.analysis_service import AnalysisService
+
+        fixture = Path(__file__).resolve().parents[2] / "contract/examples/valid_synthetic_trojan_record.json"
+        document = json.loads(fixture.read_text(encoding="utf-8"))
+        with self.session_factory() as db:
+            AnalysisService(db).persist_pipeline_result(document)
+        return document
+
+    def _private_read_paths(self, analysis_id):
+        return (
+            "/api/analyses",
+            f"/api/analyses/{analysis_id}/view",
+            f"/api/reports/{analysis_id}/pdf",
+            f"/api/reports/{analysis_id}/html",
+            "/api/health/sandbox",
+        )
+
+    def test_private_read_routes_require_authentication(self):
+        document = self._store_analysis()
+        for path in self._private_read_paths(document["analysis_id"]):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 401)
+                self.assertNotIn(document["sample"]["sha256"], response.text)
+
+    def test_read_routes_check_authentication_before_revealing_missing_analysis(self):
+        response = self.client.get("/api/analyses/00000000-0000-4000-8000-000000000000/view")
+        self.assertEqual(response.status_code, 401)
+
+    def test_private_read_routes_reject_invalid_or_expired_sessions(self):
+        from m7_core.api.auth import USER_SECRET, create_jwt_token
+        from m8_ui_devops.auth import COOKIE_NAME
+
+        document = self._store_analysis()
+        claims = {"sub": "admin", "username": "admin", "role": "admin", "type": "user"}
+        tokens = {
+            "malformed": "not-a-jwt",
+            "expired": create_jwt_token(claims, USER_SECRET, expires_delta=timedelta(minutes=-1)),
+            "untrusted_signature": create_jwt_token(claims, "untrusted-test-signing-key"),
+            "service_token": create_jwt_token({**claims, "type": "module"}, USER_SECRET),
+        }
+        for case, token in tokens.items():
+            self.client.cookies.set(COOKIE_NAME, token)
+            for path in self._private_read_paths(document["analysis_id"]):
+                with self.subTest(case=case, path=path):
+                    self.assertEqual(self.client.get(path).status_code, 401)
+
+    def test_private_read_routes_forbid_unsupported_roles(self):
+        from m7_core.api.auth import get_password_hash
+        from m7_core.models.user import UserModel
+
+        document = self._store_analysis()
+        with self.session_factory() as db:
+            db.add(UserModel(username="observer", hashed_password=get_password_hash("observer-test-password"), role="observer"))
+            db.commit()
+        self.assertEqual(self._login("observer", "observer-test-password").status_code, 200)
+        for path in self._private_read_paths(document["analysis_id"]):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 403)
+
+    def test_admin_can_read_analysis_and_download_reports(self):
+        document = self._store_analysis()
+        self.assertEqual(self._login().status_code, 200)
+        analysis_id = document["analysis_id"]
+        listing = self.client.get("/api/analyses")
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(listing.json()[0]["analysis_id"], analysis_id)
+        view = self.client.get(f"/api/analyses/{analysis_id}/view")
+        self.assertEqual(view.status_code, 200)
+        self.assertEqual(view.json()["document"]["sample"]["sha256"], document["sample"]["sha256"])
+        pdf = self.client.get(f"/api/reports/{analysis_id}/pdf")
+        self.assertEqual(pdf.status_code, 200)
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+        html = self.client.get(f"/api/reports/{analysis_id}/html")
+        self.assertEqual(html.status_code, 200)
+        self.assertIn(document["sample"]["sha256"], html.text)
+
+    def test_analyst_can_read_analysis_and_download_reports(self):
+        from m7_core.api.auth import get_password_hash
+        from m7_core.models.user import UserModel
+
+        document = self._store_analysis()
+        with self.session_factory() as db:
+            db.add(UserModel(username="reader", hashed_password=get_password_hash("reader-test-password"), role="analyst"))
+            db.commit()
+        self.assertEqual(self._login("reader", "reader-test-password").status_code, 200)
+        for path in self._private_read_paths(document["analysis_id"]):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 200)
+
+    def test_logout_removes_access_to_private_read_routes(self):
+        document = self._store_analysis()
+        self.assertEqual(self._login().status_code, 200)
+        self.assertEqual(self.client.get("/api/analyses").status_code, 200)
+        self.assertEqual(self.client.post("/api/auth/logout").status_code, 200)
+        for path in self._private_read_paths(document["analysis_id"]):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 401)
+
+    def test_private_responses_disable_browser_caching(self):
+        document = self._store_analysis()
+        login = self._login()
+        self.assertEqual(login.headers.get("cache-control"), "no-store")
+        for path in (*self._private_read_paths(document["analysis_id"]), "/api/auth/me"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).headers.get("cache-control"), "no-store")
+        logout = self.client.post("/api/auth/logout")
+        self.assertEqual(logout.headers.get("cache-control"), "no-store")
+        self.assertEqual(self.client.get("/api/analyses").headers.get("cache-control"), "no-store")
+
+    def test_login_shell_and_monitoring_probes_remain_public(self):
+        for path in ("/", "/api/health", "/metrics", "/api/auth/me"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 200)
 
     def test_bootstrap_admin_is_created_once(self):
         from m7_core.models.user import UserModel
