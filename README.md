@@ -147,6 +147,10 @@ memory bound, not a constant-memory analysis engine.
   downstream M1 request has its own receipt deadline. M7 preserves M1's 408
   response without echoing upstream details. Analysis, sandbox, proxy and HTTP
   client timeouts remain separate settings.
+- M8 runs its blocking analysis pipeline in a worker thread so health and
+  session requests remain serviceable during long analyses. If the client
+  disconnects after analysis starts, M8 lets that worker finish and persists
+  its result through M7 before releasing the sample buffer and upload slot.
 - The host does not auto-run `clamscan`, even through stdin, because its
   [stdin implementation](https://github.com/Cisco-Talos/clamav/blob/main/clamscan/manager.c)
   writes its own plaintext temporary file. The in-memory EICAR test-signature

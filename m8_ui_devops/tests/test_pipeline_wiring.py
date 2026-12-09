@@ -5,10 +5,13 @@ must never present runtime facts that were not observed.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 from pathlib import Path
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 import unittest
 import zipfile
@@ -209,6 +212,7 @@ class UploadRouteTests(unittest.TestCase):
         self.session_factory = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
 
         app = create_dashboard_app()
+        self.app = app
         self.addCleanup(app.dependency_overrides.clear)
 
         def override_get_db():
@@ -248,6 +252,153 @@ class UploadRouteTests(unittest.TestCase):
         res = self.client.get("/api/health")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["status"], "ok")
+
+    def test_health_session_and_capacity_stay_available_during_long_analysis(self):
+        from m7_core.services import pipeline_runner
+
+        entered = threading.Event()
+        release = threading.Event()
+        real_pipeline = pipeline_runner.run_full_pipeline
+
+        def slow_pipeline(**kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("test did not release controlled analysis")
+            return real_pipeline(**kwargs)
+
+        self.app.state.sample_upload_slots = threading.BoundedSemaphore(1)
+        with mock.patch.object(pipeline_runner, "run_full_pipeline", side_effect=slow_pipeline):
+            with TestClient(self.app) as client:
+                login = client.post(
+                    "/api/auth/login",
+                    json={"username": "admin", "password": "wiring-test-admin-pass"},
+                )
+                self.assertEqual(login.status_code, 200)
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    upload = pool.submit(
+                        client.post,
+                        "/api/samples/upload",
+                        files={"file": ("eicar.txt", EICAR, "application/octet-stream")},
+                    )
+                    try:
+                        self.assertTrue(entered.wait(5), "analysis did not reach the controlled wait")
+                        health = pool.submit(client.get, "/api/health").result(timeout=3)
+                        session = pool.submit(client.get, "/api/auth/me").result(timeout=3)
+                        overload = pool.submit(
+                            client.post,
+                            "/api/samples/upload",
+                            files={"file": ("second-eicar.txt", EICAR, "application/octet-stream")},
+                        ).result(timeout=3)
+
+                        self.assertEqual(health.status_code, 200)
+                        self.assertEqual(session.status_code, 200)
+                        self.assertTrue(session.json()["authenticated"])
+                        self.assertEqual(overload.status_code, 503)
+                    finally:
+                        release.set()
+
+                    completed = upload.result(timeout=20)
+
+        self.assertEqual(completed.status_code, 200, completed.text)
+
+    def test_cancelled_upload_finishes_pipeline_persists_and_cleans_buffer(self):
+        from httpx import ASGITransport, AsyncClient
+        from m1_ingestion import uploads
+        from m7_core.services import pipeline_runner
+
+        entered = threading.Event()
+        release = threading.Event()
+        real_pipeline = pipeline_runner.run_full_pipeline
+        created_readers = []
+        real_reader = uploads._SampleMultipartReader
+
+        class TrackingReader(real_reader):
+            def __init__(self):
+                super().__init__()
+                created_readers.append(self)
+
+        def slow_pipeline(**kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("test did not release controlled analysis")
+            return real_pipeline(**kwargs)
+
+        self.app.state.sample_upload_slots = threading.BoundedSemaphore(1)
+
+        async def scenario():
+            async with AsyncClient(
+                transport=ASGITransport(app=self.app), base_url="http://trac.test"
+            ) as client:
+                login = await client.post(
+                    "/api/auth/login",
+                    json={"username": "admin", "password": "wiring-test-admin-pass"},
+                )
+                self.assertEqual(login.status_code, 200)
+                upload = asyncio.create_task(
+                    client.post(
+                        "/api/samples/upload",
+                        files={"file": ("eicar.txt", EICAR, "application/octet-stream")},
+                    )
+                )
+                try:
+                    self.assertTrue(
+                        await asyncio.to_thread(entered.wait, 5),
+                        "analysis did not reach the controlled wait",
+                    )
+                    upload.cancel()
+                    await asyncio.sleep(0.05)
+                    self.assertFalse(upload.done(), "cancellation released the request before worker completion")
+
+                    overload = await client.post(
+                        "/api/samples/upload",
+                        files={"file": ("second-eicar.txt", EICAR, "application/octet-stream")},
+                    )
+                    self.assertEqual(overload.status_code, 503)
+                finally:
+                    release.set()
+
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(upload, timeout=20)
+
+                self.assertEqual(len(created_readers), 1)
+                self.assertTrue(created_readers[0].data.closed)
+                analyses = await client.get("/api/analyses")
+                self.assertEqual(analyses.status_code, 200)
+                self.assertEqual(len(analyses.json()), 1)
+
+        try:
+            with mock.patch.object(uploads, "_SampleMultipartReader", TrackingReader):
+                with mock.patch.object(pipeline_runner, "run_full_pipeline", side_effect=slow_pipeline):
+                    asyncio.run(scenario())
+        finally:
+            release.set()
+
+        self.assertTrue(self.app.state.sample_upload_slots.acquire(blocking=False))
+        self.app.state.sample_upload_slots.release()
+
+    def test_pipeline_failure_closes_sample_buffer_and_releases_capacity(self):
+        from m1_ingestion import uploads
+        from m7_core.services import pipeline_runner
+
+        created_readers = []
+        real_reader = uploads._SampleMultipartReader
+
+        class TrackingReader(real_reader):
+            def __init__(self):
+                super().__init__()
+                created_readers.append(self)
+
+        self.app.state.sample_upload_slots = threading.BoundedSemaphore(1)
+        with mock.patch.object(uploads, "_SampleMultipartReader", TrackingReader):
+            with mock.patch.object(pipeline_runner, "run_full_pipeline", side_effect=RuntimeError("controlled failure")):
+                response = self._upload("eicar.txt", EICAR, "application/octet-stream")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(len(created_readers), 1)
+        self.assertTrue(created_readers[0].data.closed)
+        self.assertTrue(self.app.state.sample_upload_slots.acquire(blocking=False))
+        self.app.state.sample_upload_slots.release()
 
     def test_console_serves_the_standalone_view_not_the_stale_bundle(self):
         res = self.client.get("/")

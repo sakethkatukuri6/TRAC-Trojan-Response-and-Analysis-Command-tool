@@ -6,6 +6,7 @@ Usage:
   python -m m8_ui_devops.cli --serve-ui --port 8088
 """
 import argparse
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,28 @@ from m8_ui_devops.reporting.worker import DEFAULT_REPORTS_DIR, create_report_don
 # same console without editing source.
 DEFAULT_UI_HOST = os.getenv("TRAC_UI_HOST", "127.0.0.1")
 DEFAULT_UI_PORT = int(os.getenv("TRAC_UI_PORT", "8088"))
+
+
+async def _run_pipeline_in_worker(pipeline, **kwargs):
+    """Run CPU/blocking analysis without stopping M8's event loop.
+
+    Cancelling an HTTP request cannot stop a Python worker thread. Wait for the
+    worker to finish and return its result so the caller can persist it through
+    M7 before propagating the cancellation. This also keeps the upload
+    dependency's admission reservation and in-memory sample alive until the
+    worker no longer needs them.
+    """
+    worker = asyncio.create_task(asyncio.to_thread(pipeline, **kwargs))
+    try:
+        return await asyncio.shield(worker), False
+    except asyncio.CancelledError:
+        # shield protects the worker from cancellation; repeated disconnect or
+        # shutdown cancellation requests must not release upload custody early.
+        while True:
+            try:
+                return await asyncio.shield(worker), True
+            except asyncio.CancelledError:
+                continue
 
 
 def find_available_port(host: str, preferred_port: int) -> int:
@@ -91,8 +114,8 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
     from m7_core.services.pipeline_runner import (
         DEFAULT_ARCHIVE_PASSWORD,
         ArchiveRejected,
-        run_full_pipeline,
     )
+    from m7_core.services import pipeline_runner
     from m7_core.services.section_service import SectionStateConflictError
 
     app = FastAPI(title="TRAC Security Command Platform (M8)", version=get_platform_version())
@@ -181,7 +204,8 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
         db: Session = Depends(get_db),
     ):
         try:
-            document = run_full_pipeline(
+            document, cancellation_requested = await _run_pipeline_in_worker(
+                pipeline_runner.run_full_pipeline,
                 raw_bytes=upload.data.getvalue(),
                 original_filename=upload.filename,
                 archive_password=upload.archive_password or DEFAULT_ARCHIVE_PASSWORD,
@@ -198,6 +222,11 @@ def create_dashboard_app(host: str = DEFAULT_UI_HOST, port: int = DEFAULT_UI_POR
             raise HTTPException(status_code=409, detail=str(exc))
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"M7 could not persist the analysis: {exc}")
+
+        if cancellation_requested:
+            # The client may have disconnected, but the completed pipeline result
+            # is now durably recorded by M7 and the upload dependency can clean up.
+            raise asyncio.CancelledError()
 
         return {"document": document, "presentation": build_presentation(document)}
 

@@ -11,6 +11,8 @@
 - The old ACE fork and early-MVP state in previous handoffs are superseded.
 - This upload-deadline slice starts at `31d4392`; use `git log -5 --oneline`
   for its final commit after push. The target branch and canonical remote are unchanged.
+- This M8 responsiveness slice starts at `bbb6960`; its worker, cancellation,
+  and verification details are in the continuation section below.
 
 ## Qoder's last completed work
 
@@ -181,6 +183,25 @@ connection. No partial sample reaches the vault; health remains available and
 a subsequent benign upload succeeds (M1/M7 202; M8 200). All six live timeout
 checks pass. No malware was executed.
 
+## M8 responsiveness continuation
+
+Starting from `bbb6960`, M8 now runs `run_full_pipeline` through
+`asyncio.to_thread` behind a cancellation shield. Health and session requests
+can run while analysis is active. The upload admission slot and RAM buffer stay
+owned until the worker ends. If the client disconnects during analysis, M8
+waits for the result, persists it through M7, then propagates cancellation; if
+analysis or persistence fails, the dependency closes the buffer and releases
+capacity.
+
+The regression tests hold analysis at a controlled wait and verify health and
+session access, immediate overload rejection, cancellation with persistence,
+buffer closure and capacity reuse, plus pipeline-failure cleanup. Latest
+verification: root `pytest -q` **747 passed, 52 subtests passed**; M8 suite
+**93 passed**; standalone contract tests **21 passed**; `check_all.py` reports
+**ok M1-M8**; browser tests **6 passed**; `git diff --check` clean. A
+pytest-asyncio fixture-loop-scope deprecation warning remains. No malware was
+executed.
+
 The preceding upload-streaming slice verified live Nginx 1.30.8/TLS: the old
 buffering setting creates a body tempfile, while the updated template streams
 sized and chunked uploads without spooling. That configuration is unchanged in
@@ -204,12 +225,18 @@ checks; that malformed proxy entry breaks the installed httpx version.
 
 ## Next one priority
 
-**Keep the M8 API responsive while analysis runs.** Its async upload handler
-currently calls the blocking `run_full_pipeline` directly. Move that work off
-the event loop while preserving the admission slot through completion and
-leaving persistence with M7. Prove health/session requests remain responsive
-during a controlled long analysis, with cancellation and failure cleanup.
-Keep sandbox provisioning and detection changes in their developers' tracks.
+**Give long analyses a persisted status and revisitable report.** VirusTotal's
+analysis model distinguishes `queued`, `in-progress`, and `completed`, and its
+private scan flow shows progress and preliminary data before the final report.
+Use this as a product reference, not as a claim that TRAC has equivalent
+engines or data: see [VirusTotal analysis objects](https://docs.virustotal.com/reference/analyses-object)
+and [private scanning reports](https://docs.virustotal.com/docs/private-scanning).
+TRAC currently waits for the complete upload request to return its result. It
+needs an M7-owned job/status contract before M8 can show durable progress or
+support refresh/navigation while work continues. Coordinate that contract with
+the M7 owner; do not create a second M8 database or guess stage progress. Keep
+stage details evidence-based and sandbox provisioning/detection changes in
+their developers' tracks.
 
 Keep this Dev3 work within M1/M7/M8 and related tests/docs. Detection quality
 (M2/M4/M5) and sandbox infrastructure (M3/CAPE) remain the other developers'
