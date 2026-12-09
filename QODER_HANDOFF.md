@@ -202,6 +202,31 @@ verification: root `pytest -q` **747 passed, 52 subtests passed**; M8 suite
 pytest-asyncio fixture-loop-scope deprecation warning remains. No malware was
 executed.
 
+## CAPE deployment continuation
+
+M3 already has the CAPEv2 HTTP adapter (health preflight, file submission, task
+polling, report parsing and fail-closed isolation/snapshot checks). A blank
+`TRAC_CAPE_URL` correctly skips dynamic analysis. The root and M8 DevOps Compose
+files now pass `TRAC_CAPE_URL`, `TRAC_CAPE_TOKEN`, and
+`TRAC_CAPE_SNAPSHOT_REVERTED` to their API/console pipeline services; the
+snapshot flag defaults to false. The sandbox health response now reports
+`safety_unverified` while CAPE is reachable but reversion is unattested. Tests
+cover both compose wiring and this health state.
+
+CAPE remains the selected backend because it fits the existing adapter and
+Windows guest workflow. DRAKVUF's upstream requirements list Hyper-V as
+unsupported, while YEMU describes its automated behavior pipeline as Linux-guest
+only and says it is not yet production-hardened. See [CAPE installation](https://github.com/kevoreilly/CAPEv2/blob/master/docs/book/src/installation/host/installation.rst),
+[DRAKVUF Sandbox requirements](https://github.com/CERT-Polska/drakvuf-sandbox),
+and [YEMU](https://github.com/ogshrug/YEMU). No alternate backend was added
+without a live Windows-analysis validation target.
+
+This developer machine has Kali under WSL2, but the current WSL user cannot open
+`/dev/kvm`; Docker is absent. No `.env`, CAPE URL, or token is configured. Do
+not try to install CAPE into this WSL developer environment or execute samples
+on the workstation. The Compose change is config wiring only; no live CAPE
+submission or sandbox run has been verified.
+
 The preceding upload-streaming slice verified live Nginx 1.30.8/TLS: the old
 buffering setting creates a body tempfile, while the updated template streams
 sized and chunked uploads without spooling. That configuration is unchanged in
@@ -225,23 +250,20 @@ checks; that malformed proxy entry breaks the installed httpx version.
 
 ## Next one priority
 
-**Give long analyses a persisted status and revisitable report.** VirusTotal's
-analysis model distinguishes `queued`, `in-progress`, and `completed`, and its
-private scan flow shows progress and preliminary data before the final report.
-Use this as a product reference, not as a claim that TRAC has equivalent
-engines or data: see [VirusTotal analysis objects](https://docs.virustotal.com/reference/analyses-object)
-and [private scanning reports](https://docs.virustotal.com/docs/private-scanning).
-TRAC currently waits for the complete upload request to return its result. It
-needs an M7-owned job/status contract before M8 can show durable progress or
-support refresh/navigation while work continues. Coordinate that contract with
-the M7 owner; do not create a second M8 database or guess stage progress. Keep
-stage details evidence-based and sandbox provisioning/detection changes in
-their developers' tracks.
+**Provision and verify the isolated CAPE host.** The adapter and Compose
+settings are ready, but there is no CAPE instance configured on this machine.
+Use a dedicated Ubuntu/KVM analysis host with a no-egress guest network, clean
+snapshot rollback and management-only API access; follow `CAPE_LOCAL_LAB.md`.
+Set the endpoint and token in an untracked local `.env`, verify CAPE health,
+queue, machine availability, route isolation and real snapshot reversion, then
+attest `TRAC_CAPE_SNAPSHOT_REVERTED=true`. First submit only a benign lab-check
+file. Keep VirusTotal-inspired persisted M7 job status as a later M8/M7
+coordination item, and keep detection work with its owner.
 
-Keep this Dev3 work within M1/M7/M8 and related tests/docs. Detection quality
-(M2/M4/M5) and sandbox infrastructure (M3/CAPE) remain the other developers'
-tracks. The upload/result/report wiring is already implemented; do not rebuild
-it from the old handoff.
+This continuation owns the M3/CAPE bring-up plus its deployment config and
+verification. Detection quality (M2/M4/M5) remains on its developer's track.
+The upload/result/report wiring is already implemented; do not rebuild it from
+the old handoff.
 
 Keep API/contract ownership intact: M7 writes pipeline/database state; M6 owns
 only `response_actions`; destructive response actions remain dry-run unless

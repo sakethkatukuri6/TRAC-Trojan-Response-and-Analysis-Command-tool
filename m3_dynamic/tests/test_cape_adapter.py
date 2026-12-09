@@ -637,20 +637,39 @@ def test_check_cape_health_unconfigured(lab):
     lab.delenv("TRAC_CAPE_URL", raising=False)
     lab.delenv("CAPE_URL", raising=False)
     lab.delenv("CAPE_API_URL", raising=False)
+    lab.delenv("TRAC_CAPE_SNAPSHOT_REVERTED", raising=False)
     health = ie.check_cape_health()
     assert health["configured"] is False
     assert health["online"] is False
     assert health["status"] == "unconfigured"
+    assert health["snapshot_reversion_attested"] is False
 
 
 def test_check_cape_health_online(transport, lab):
     lab.setenv("TRAC_CAPE_URL", f"{BASE}/apiv2")
     lab.setenv("TRAC_CAPE_TOKEN", TOKEN)
+    lab.setenv("TRAC_CAPE_SNAPSHOT_REVERTED", "true")
     transport({("GET", STATUS_PATH): [CAPE_STATUS]})
     health = ie.check_cape_health()
     assert health["configured"] is True
     assert health["online"] is True
     assert health["status"] == "ready"
+    assert health["snapshot_reversion_attested"] is True
     assert health["version"] == "2.4-CAPE"
     assert health["machines"]["total"] == 2
+
+
+def test_check_cape_health_does_not_call_online_cape_safe_without_reversion_attestation(transport, lab):
+    lab.setenv("TRAC_CAPE_URL", f"{BASE}/apiv2")
+    lab.setenv("TRAC_CAPE_TOKEN", TOKEN)
+    lab.delenv("TRAC_CAPE_SNAPSHOT_REVERTED", raising=False)
+    transport({("GET", STATUS_PATH): [CAPE_STATUS]})
+
+    health = ie.check_cape_health()
+
+    assert health["configured"] is True
+    assert health["online"] is True
+    assert health["status"] == "safety_unverified"
+    assert health["snapshot_reversion_attested"] is False
+    assert "will fail closed" in health["message"]
 

@@ -49,6 +49,7 @@ services:
       TRAC_UPLOAD_RECEIVE_TIMEOUT_SECONDS: ${TRAC_UPLOAD_RECEIVE_TIMEOUT_SECONDS:-120}
       TRAC_CAPE_URL: ${TRAC_CAPE_URL:-}
       TRAC_CAPE_TOKEN: ${TRAC_CAPE_TOKEN:-}
+      TRAC_CAPE_SNAPSHOT_REVERTED: ${TRAC_CAPE_SNAPSHOT_REVERTED:-false}
     ports:
       - "8000:8000"
     command: ["python", "-m", "uvicorn", "m7_core.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
@@ -75,6 +76,7 @@ services:
       TRAC_UPLOAD_RECEIVE_TIMEOUT_SECONDS: ${TRAC_UPLOAD_RECEIVE_TIMEOUT_SECONDS:-120}
       TRAC_CAPE_URL: ${TRAC_CAPE_URL:-}
       TRAC_CAPE_TOKEN: ${TRAC_CAPE_TOKEN:-}
+      TRAC_CAPE_SNAPSHOT_REVERTED: ${TRAC_CAPE_SNAPSHOT_REVERTED:-false}
     ports:
       - "8088:8088"
     command: ["python", "-m", "m8_ui_devops.cli", "--serve-ui", "--host", "0.0.0.0", "--port", "8088"]

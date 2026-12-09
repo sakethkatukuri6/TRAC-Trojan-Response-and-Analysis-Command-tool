@@ -66,6 +66,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       RABBITMQ_URL: amqp://trac:trac_mq_secure@rabbitmq:5672/
       JWT_SECRET: secops_jwt_secret_token_12345
+      TRAC_CAPE_URL: ${TRAC_CAPE_URL:-}
+      TRAC_CAPE_TOKEN: ${TRAC_CAPE_TOKEN:-}
+      TRAC_CAPE_SNAPSHOT_REVERTED: ${TRAC_CAPE_SNAPSHOT_REVERTED:-false}
     ports:
       - "8000:8000"
     depends_on:
@@ -84,6 +87,9 @@ services:
       - "8080:8080"
     environment:
       M7_API_URL: http://m7-core-api:8000
+      TRAC_CAPE_URL: ${TRAC_CAPE_URL:-}
+      TRAC_CAPE_TOKEN: ${TRAC_CAPE_TOKEN:-}
+      TRAC_CAPE_SNAPSHOT_REVERTED: ${TRAC_CAPE_SNAPSHOT_REVERTED:-false}
     depends_on:
       - m7-core-api
     networks:

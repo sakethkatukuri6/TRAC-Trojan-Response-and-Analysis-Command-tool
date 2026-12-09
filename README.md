@@ -260,6 +260,11 @@ event version is `contract_version`, and the retry budget and failure states are
 Building or vetting the CAPEv2 lab that `m3_dynamic` submits to - host isolation,
 management-only API exposure, snapshot-reversion verification and the preflight
 checks - is covered in [CAPE_LOCAL_LAB.md](CAPE_LOCAL_LAB.md).
+The root and M8 DevOps Compose files pass the CAPE URL, token and snapshot
+attestation to pipeline services; the attestation defaults to `false`. Compose
+does not install or start the CAPE/KVM analysis host, which must be provisioned
+and verified separately. `/api/health/sandbox` reports `safety_unverified` when
+the CAPE API is online but snapshot reversion has not been attested.
 
 `run.bat` wraps these commands in an interactive menu (`run.bat gate`,
 `run.bat contract-test`, `run.bat ui`, `run.bat server`).

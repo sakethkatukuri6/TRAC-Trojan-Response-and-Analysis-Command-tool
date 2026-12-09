@@ -405,26 +405,36 @@ def check_cape_health(endpoint: Optional[str] = None, token: Optional[str] = Non
             "configured": False,
             "online": False,
             "status": "unconfigured",
+            "snapshot_reversion_attested": _reverted(),
             "message": "TRAC_CAPE_URL is not configured; dynamic analysis runs will be skipped.",
         }
     try:
         root = cape_api_root(ep)
         status_resp = _cape_request(root, "/cuckoo/status/", tok, timeout=PREFLIGHT_TIMEOUT_S)
         data = status_resp.get("data") if isinstance(status_resp.get("data"), dict) else status_resp
-        return {
+        snapshot_reversion_attested = _reverted()
+        health = {
             "configured": True,
             "online": True,
-            "status": "ready",
+            "status": "ready" if snapshot_reversion_attested else "safety_unverified",
+            "snapshot_reversion_attested": snapshot_reversion_attested,
             "endpoint": ep,
             "version": data.get("version", "unknown"),
             "machines": data.get("machines", {}),
             "queues": data.get("queues", {}),
         }
+        if not snapshot_reversion_attested:
+            health["message"] = (
+                "CAPE is online, but snapshot reversion is not attested; "
+                "dynamic analysis will fail closed."
+            )
+        return health
     except Exception as exc:
         return {
             "configured": True,
             "online": False,
             "status": "offline",
+            "snapshot_reversion_attested": _reverted(),
             "endpoint": ep,
             "error": _safe_error(exc, tok),
         }
